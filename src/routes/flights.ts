@@ -57,8 +57,9 @@ function mergeRouteTimes(pushed: unknown[], previous: unknown, stated: boolean):
     if (index < 0) return point;
     from = index + 1;
     const kept: RoutePoint = { ...next };
+    const before = old[index]!;
     const keys = stated ? ["ato"] : ["ato", "est", "hold"];
-    for (const key of keys) if (kept[key] == null && old[index][key] != null) kept[key] = old[index][key];
+    for (const key of keys) if (kept[key] == null && before[key] != null) kept[key] = before[key];
     return kept;
   });
 }
