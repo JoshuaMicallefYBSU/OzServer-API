@@ -16,7 +16,7 @@ services:
     ports:
       - "127.0.0.1:3000:3000"
     # The API needs outbound internet: status.vatsim.net and data.vatsim.net for the public map
-    # (routes/map.ts), api.github.com for the plugin release check (plugin-release.ts),
+    # (routes/map.ts), my.vatsim.net for the event list (records.ts), api.github.com for the plugin release check (plugin-release.ts),
     # raw.githubusercontent.com for dataset:sync, and discord.com when DISCORD_WEBHOOK_URL is set.
     # Sector ownership does not depend on this egress.
     # postgres is deliberately left off this network: it is reachable only from `internal`.

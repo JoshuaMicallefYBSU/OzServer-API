@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { parseServer } from "../auth.js";
+import { parseServer, type Server } from "../auth.js";
 import { config } from "../config.js";
 import { pool } from "../db.js";
 import { atisSectionContent, atisTimestamp } from "../network-atis.js";
@@ -160,6 +160,236 @@ async function sectorRegions(): Promise<SectorRegions> {
   return value;
 }
 
+// What /map/aircraft serves - also recorded into every frame of an event (records.ts).
+export async function aircraftSnapshot(server: Server) {
+  // Every recent record, position or not: an activated FDR still at the gate, or a completed one,
+  // is drawn at its aerodrome (dep_lat/des_lat, which the plugin sends) rather than where it is.
+  //
+  // region (the map banner it is shown under - see regions.ts) is that of the sector it is in, or
+  // failing that of a sector its controller holds, or of its departure or destination aerodrome.
+  // Null when none of those is known; the map then shows it whatever regions are switched on.
+  //
+  // On live, a record no plugin has updated for VATSIM_FEED_INTERVAL_MS (15 s) - nobody who can
+  // see the aircraft is connected, or their client stopped sending - is placed where VATSIM's
+  // datafeed has it instead: lat, lon, altitude, ground_speed and heading are the feed's, and
+  // datafeed_position_at says when that feed was pulled. last_seen_at stays the plugin's last
+  // update, and nothing is written back: the record itself is still only what a plugin sent.
+  // A completed flight keeps its own data, as does one the feed does not list.
+  // The feed as last pulled, not waited on (a pull can take 20 s); one is started if it is due.
+  const feed = server === "live" ? latestVatsimData().data : null;
+  const pulledAt = feed ? vatsimDataPulledAt() : null;
+  const feedPilots = new Map((feed?.pilots ?? []).map(pilot => [pilot.callsign.toUpperCase(), pilot]));
+  const fromFeed = (row: { callsign: string; last_seen_at: Date | string }, data: Record<string, unknown>) => {
+    if (pulledAt === null || data.state === "STATE_FINISHED") return null;
+    const updated = new Date(row.last_seen_at).getTime();
+    if (!(Date.now() - updated >= VATSIM_FEED_INTERVAL_MS) || pulledAt <= updated) return null;
+    const pilot = feedPilots.get(String(row.callsign).toUpperCase());
+    if (!pilot || !Number.isFinite(pilot.latitude) || !Number.isFinite(pilot.longitude)) return null;
+    // on_ground is dropped rather than carried over from a stale report: the map then reads it
+    // from the feed's altitude and speed.
+    return { lat: pilot.latitude, lon: pilot.longitude, altitude: pilot.altitude, ground_speed: pilot.groundspeed,
+      heading: pilot.heading, on_ground: null, datafeed_position_at: new Date(pulledAt).toISOString() };
+  };
+  return (await pool.query(
+    `SELECT f.*, COALESCE(cs.region, ctl.region, dep.region, des.region) AS region
+       FROM flight_data_records f
+       LEFT JOIN sectors cs ON cs.name=f.current_sector
+       LEFT JOIN LATERAL (SELECT s.region FROM sector_ownerships o JOIN sectors s ON s.id=o.sector_id
+                           WHERE o.server=f.server AND o.controller_callsign=f.controlling_callsign LIMIT 1) ctl ON true
+       LEFT JOIN LATERAL (SELECT region FROM positions WHERE asmgcs_airport=f.data->>'dep_airport' LIMIT 1) dep ON true
+       LEFT JOIN LATERAL (SELECT region FROM positions WHERE asmgcs_airport=f.data->>'des_airport' LIMIT 1) des ON true
+      WHERE f.server=$2 AND f.last_seen_at >= now()-($1*interval '1 minute')
+      ORDER BY f.callsign`,
+    [config.FDR_RETAIN_MINUTES, server])).rows.map(row => {
+      // Routes are served by /map/routes instead: dozens of points per flight would multiply the
+      // size of a feed the map re-reads on every FDR signal. has_route lets the map know one exists.
+      const { route_points: routePoints, ...data } = (row.data ?? {}) as Record<string, unknown>;
+      // What the flight panel shows of the route without fetching it: the points with a time
+      // vatSys keeps (passed, an estimate set, a hold - see routes/flights.ts mergeRouteTimes),
+      // and the next waypoint to be flown.
+      const points = Array.isArray(routePoints) ? routePoints as Array<Record<string, unknown>> : [];
+      const routeTimes = points
+        .filter(p => p && typeof p.n === "string" && (p.ato != null || p.est != null || p.hold != null))
+        .map(p => ({ n: p.n, ato: p.ato ?? null, est: p.est ?? null, hold: typeof p.hold === "number" ? p.hold : null }));
+      const nextIndex = typeof data.route_next_index === "number" ? data.route_next_index : -1;
+      const nextPoint = points.slice(Math.max(nextIndex, 0)).find(p => p && !p.z && typeof p.n === "string");
+      return { ...data, ...fromFeed(row, data), callsign: row.callsign, has_route: Array.isArray(routePoints) && routePoints.length > 1,
+        route_times: routeTimes, next_waypoint: nextIndex >= 0 && nextPoint ? nextPoint.n : null,
+        controlling_cid: row.controlling_cid, controlling_callsign: row.controlling_callsign,
+        current_sector: row.current_sector, last_seen_at: row.last_seen_at, region: row.region };
+    });
+}
+
+// What /map/routes serves - also recorded into every frame of an event (records.ts).
+export async function routesSnapshot(server: Server) {
+  // A record's data is whatever its plugin sent (flightSchema passes unknown fields through), so
+  // the index is read only where it is a number in range: cast blindly, one record carrying
+  // anything else failed this query for every viewer until it aged out.
+  return (await pool.query(
+    `SELECT callsign, data->'route_points' AS route_points,
+            CASE WHEN jsonb_typeof(data->'route_next_index')='number' THEN
+              CASE WHEN (data->>'route_next_index')::numeric BETWEEN 0 AND 100000
+                   THEN floor((data->>'route_next_index')::numeric)::int END
+            END AS route_next_index
+       FROM flight_data_records
+      WHERE server=$2 AND last_seen_at >= now()-($1*interval '1 minute')
+        AND jsonb_typeof(data->'route_points')='array'
+      ORDER BY callsign`,
+    [config.FDR_RETAIN_MINUTES, server])).rows;
+}
+
+// What /map/ops serves - also recorded into every frame of an event (records.ts).
+export async function opsSnapshot(server: Server) {
+  const [ownerships, requests] = await Promise.all([
+    pool.query(
+      `SELECT s.name, s.callsign AS sector_callsign, s.type, s.frequency,
+              o.controller_cid, o.controller_callsign, o.last_seen_online_at, o.created_at, o.updated_at
+         FROM sector_ownerships o JOIN sectors s ON s.id=o.sector_id
+        WHERE o.server=$1 ORDER BY s.name`, [server]),
+    pool.query(
+      `SELECT r.id, r.group_id, s.name AS sector, r.requesting_cid, r.requesting_callsign,
+              r.target_cid, r.target_callsign, r.created_at, r.rejected_at
+         FROM sector_requests r JOIN sectors s ON s.id=r.sector_id
+        WHERE r.server=$1 AND (r.rejected_at IS NULL OR r.rejected_at >= now()-interval '10 minutes')
+        ORDER BY r.created_at`, [server])
+  ]);
+
+  const timeoutMs = config.PRESENCE_TIMEOUT_SECONDS * 1000;
+  const now = Date.now();
+  const isFlow = (callsign: string | null | undefined) => !!callsign && callsign.toUpperCase().endsWith("_FMP");
+
+  type OpsController = {
+    cid: number; callsign: string; is_flow: boolean; online: boolean; last_seen_at: string | null;
+    home_sector: string | null; type: string | null; frequency: string | null; sectors: string[];
+  };
+  const controllers = new Map<string, OpsController>();
+  for (const row of ownerships.rows) {
+    const key = `${row.controller_cid}|${row.controller_callsign}`;
+    let controller = controllers.get(key);
+    if (!controller) {
+      controller = {
+        cid: row.controller_cid, callsign: row.controller_callsign, is_flow: isFlow(row.controller_callsign),
+        online: false, last_seen_at: null, home_sector: null, type: null, frequency: null, sectors: []
+      };
+      controllers.set(key, controller);
+    }
+    controller.sectors.push(row.name);
+    const seen = row.last_seen_online_at ? new Date(row.last_seen_online_at) : null;
+    if (seen && (!controller.last_seen_at || seen.getTime() > new Date(controller.last_seen_at).getTime())) {
+      controller.last_seen_at = seen.toISOString();
+      controller.online = now - seen.getTime() < timeoutMs;
+    }
+    // The "home" position is the sector whose own callsign is the controller's login callsign -
+    // the same rule /map/controllers uses. Someone covering only other positions has none.
+    if (row.sector_callsign && row.sector_callsign.toUpperCase() === String(row.controller_callsign).toUpperCase()) {
+      controller.home_sector = row.name;
+      controller.type = row.type;
+      controller.frequency = row.frequency;
+    }
+  }
+
+  // Airspace worked by controllers without the plugin (external-control.ts): held, but not
+  // through OzServer, so drawn apart from the ownerships above.
+  const external = await externalHoldings(pool, server);
+
+  return {
+    server,
+    generated_at: new Date().toISOString(),
+    presence_timeout_seconds: config.PRESENCE_TIMEOUT_SECONDS,
+    external: [...external.holdings.values()].sort((a, b) => a.sector.localeCompare(b.sector)),
+    external_controllers: external.controllers,
+    ownerships: ownerships.rows.map(row => ({
+      sector: row.name, cid: row.controller_cid, callsign: row.controller_callsign,
+      since: row.updated_at ?? row.created_at, last_seen_at: row.last_seen_online_at
+    })),
+    controllers: [...controllers.values()].sort((a, b) =>
+      (typePriority[a.type ?? ""] ?? 99) - (typePriority[b.type ?? ""] ?? 99) || a.callsign.localeCompare(b.callsign)),
+    requests: requests.rows.map(row => ({
+      id: Number(row.id), group_id: row.group_id, sector: row.sector,
+      requesting_cid: row.requesting_cid, requesting_callsign: row.requesting_callsign,
+      target_cid: row.target_cid, target_callsign: row.target_callsign,
+      is_flow_relief: isFlow(row.requesting_callsign),
+      created_at: row.created_at, rejected_at: row.rejected_at
+    }))
+  };
+}
+
+// What /map/controllers serves - also recorded into every frame of an event (records.ts).
+export async function controllersSnapshot(server: Server) {
+  // A SweatBox connection never appears on VATSIM's datafeed, so anything but `live` reads
+  // sector_ownerships instead, in the same response shape. One row per controller, not per
+  // sector they own: only the sector whose callsign is the controller's own (their "home"
+  // position) contributes a row, the same rule the live branch applies to the datafeed.
+  if (server !== "live") {
+    const rows = (await pool.query(
+      `SELECT s.name AS sector_name, s.type, s.frequency, s.region, o.controller_cid AS cid, o.controller_callsign AS callsign
+         FROM sector_ownerships o JOIN sectors s ON s.id=o.sector_id
+        WHERE o.server=$1 AND s.callsign=o.controller_callsign`, [server])).rows;
+    // And the controllers without the plugin that the plugins can see (external-control.ts), on
+    // the position named by their callsign, or failing that the first sector they work.
+    const external = await externalHoldings(pool, server);
+    const shapes = new Map((await pool.query("SELECT name,callsign,type,region FROM sectors WHERE name=ANY($1)",
+      [external.controllers.flatMap(controller => controller.sectors)])).rows.map(row => [row.name, row]));
+    const externalRows = external.controllers.map(controller => {
+      const home = controller.sectors.map(name => shapes.get(name)).find(sector => sector?.callsign?.toUpperCase() === controller.callsign)
+        ?? shapes.get(controller.sectors[0] ?? "");
+      return {
+        cid: controller.cid, callsign: controller.callsign, frequencies: controller.frequencies.map(Number),
+        sector_name: home?.name ?? null, type: home?.type ?? null, region: home?.region ?? null, is_ozserver: false
+      };
+    });
+    return [...rows.map(row => ({
+      cid: row.cid, callsign: row.callsign,
+      frequencies: row.frequency ? [Number(row.frequency)] : [],
+      sector_name: row.sector_name, type: row.type, region: row.region, is_ozserver: true
+    })), ...externalRows].sort((a, b) => (typePriority[a.type ?? ""] ?? 99) - (typePriority[b.type ?? ""] ?? 99)
+      || (a.sector_name ?? "").localeCompare(b.sector_name ?? ""));
+  }
+
+  const data = await vatsimData();
+  const sectors = new Map((await pool.query("SELECT name,callsign,type,region FROM sectors WHERE callsign IS NOT NULL")).rows.map(row => [row.callsign, row]));
+  const owners = new Set((await pool.query("SELECT DISTINCT controller_cid FROM sector_ownerships WHERE server=$1", [server])).rows.map(row => row.controller_cid));
+  const frequencies = new Map((await afvTransceivers()).map(entry => [entry.callsign,
+    [...new Set((entry.transceivers ?? []).map(item => Math.round(item.frequency / 1000) / 1000))]]));
+  return (data?.controllers ?? []).filter(controller => sectors.has(controller.callsign)).map(controller => {
+    const sector = sectors.get(controller.callsign)!;
+    return { cid: controller.cid, callsign: controller.callsign,
+      frequencies: frequencies.get(controller.callsign) ?? [Number(controller.frequency)],
+      sector_name: sector.name, type: sector.type, region: sector.region, is_ozserver: owners.has(controller.cid) };
+  }).sort((a, b) => (typePriority[a.type] ?? 99) - (typePriority[b.type] ?? 99) || a.sector_name.localeCompare(b.sector_name));
+}
+
+// What /map/atis serves - also recorded into every frame of an event (records.ts).
+export async function atisSnapshot(server: Server) {
+  // ?server= scopes the atis_broadcasts half only: network_atis has no server column, so the
+  // published ones are the same on every view.
+  const published = (await pool.query(
+    `SELECT a.icao,a.callsign,a.atis_letter,a.type,a.frequency,a.content,a.changed,a.issued,a.received_at,
+            p.default_lat AS lat,p.default_lon AS lon,p.region
+       FROM network_atis a JOIN positions p ON p.asmgcs_airport=a.icao`)).rows;
+  const pushed = (await pool.query(
+    `SELECT a.icao,a.atis_letter,a.frequency,a.content,a.last_seen_at,
+            p.default_lat AS lat,p.default_lon AS lon,p.region
+       FROM atis_broadcasts a JOIN positions p ON p.asmgcs_airport=a.icao
+      WHERE a.server=$2 AND a.last_seen_at >= now()-($1*interval '1 minute')
+        AND NOT EXISTS (SELECT 1 FROM network_atis n WHERE n.icao=a.icao)`,
+    [config.ATIS_RETAIN_MINUTES, server])).rows;
+  // Every ATIS station connected to the live network, or null when the feed has nothing to say.
+  const feed = (await vatsimData())?.atis;
+  const onNetwork = feed ? new Set(feed.map(station => station.callsign.toUpperCase())) : null;
+  // A pushed ATIS has no station callsign on record; vatSys connects one as <ICAO>_ATIS. Only the
+  // live view can ask the feed about it - a SweatBox ATIS is never listed there.
+  const pushedOnNetwork = server === "live" ? onNetwork : null;
+  return [
+    ...published.map(row => mapAtis(row, row.type, row.frequency, row.issued, row.changed,
+      atisConnected(row.callsign, row.received_at, onNetwork))),
+    // atis_broadcasts holds no issue time, so the time it last reached us stands in, and it
+    // records no change markers.
+    ...pushed.map(row => mapAtis(row, "atis", fsdFrequency(row.frequency), row.last_seen_at, [],
+      atisConnected(`${row.icao}_ATIS`, row.last_seen_at, pushedOnNetwork)))
+  ];
+}
+
 export async function mapRoutes(app: FastifyInstance): Promise<void> {
   app.get("/map/sector-regions", async (_request, reply) => {
     reply.header("Cache-Control", "public, max-age=600");
@@ -210,62 +440,7 @@ export async function mapRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: { server?: string } }>("/map/aircraft", async (request, reply) => {
     const server = parseServer(request.query.server);
     if (!server) return reply.code(400).send({ message: "A valid ?server= query parameter is required." });
-    // Every recent record, position or not: an activated FDR still at the gate, or a completed one,
-    // is drawn at its aerodrome (dep_lat/des_lat, which the plugin sends) rather than where it is.
-    //
-    // region (the map banner it is shown under - see regions.ts) is that of the sector it is in, or
-    // failing that of a sector its controller holds, or of its departure or destination aerodrome.
-    // Null when none of those is known; the map then shows it whatever regions are switched on.
-    //
-    // On live, a record no plugin has updated for VATSIM_FEED_INTERVAL_MS (15 s) - nobody who can
-    // see the aircraft is connected, or their client stopped sending - is placed where VATSIM's
-    // datafeed has it instead: lat, lon, altitude, ground_speed and heading are the feed's, and
-    // datafeed_position_at says when that feed was pulled. last_seen_at stays the plugin's last
-    // update, and nothing is written back: the record itself is still only what a plugin sent.
-    // A completed flight keeps its own data, as does one the feed does not list.
-    // The feed as last pulled, not waited on (a pull can take 20 s); one is started if it is due.
-    const feed = server === "live" ? latestVatsimData().data : null;
-    const pulledAt = feed ? vatsimDataPulledAt() : null;
-    const feedPilots = new Map((feed?.pilots ?? []).map(pilot => [pilot.callsign.toUpperCase(), pilot]));
-    const fromFeed = (row: { callsign: string; last_seen_at: Date | string }, data: Record<string, unknown>) => {
-      if (pulledAt === null || data.state === "STATE_FINISHED") return null;
-      const updated = new Date(row.last_seen_at).getTime();
-      if (!(Date.now() - updated >= VATSIM_FEED_INTERVAL_MS) || pulledAt <= updated) return null;
-      const pilot = feedPilots.get(String(row.callsign).toUpperCase());
-      if (!pilot || !Number.isFinite(pilot.latitude) || !Number.isFinite(pilot.longitude)) return null;
-      // on_ground is dropped rather than carried over from a stale report: the map then reads it
-      // from the feed's altitude and speed.
-      return { lat: pilot.latitude, lon: pilot.longitude, altitude: pilot.altitude, ground_speed: pilot.groundspeed,
-        heading: pilot.heading, on_ground: null, datafeed_position_at: new Date(pulledAt).toISOString() };
-    };
-    return (await pool.query(
-      `SELECT f.*, COALESCE(cs.region, ctl.region, dep.region, des.region) AS region
-         FROM flight_data_records f
-         LEFT JOIN sectors cs ON cs.name=f.current_sector
-         LEFT JOIN LATERAL (SELECT s.region FROM sector_ownerships o JOIN sectors s ON s.id=o.sector_id
-                             WHERE o.server=f.server AND o.controller_callsign=f.controlling_callsign LIMIT 1) ctl ON true
-         LEFT JOIN LATERAL (SELECT region FROM positions WHERE asmgcs_airport=f.data->>'dep_airport' LIMIT 1) dep ON true
-         LEFT JOIN LATERAL (SELECT region FROM positions WHERE asmgcs_airport=f.data->>'des_airport' LIMIT 1) des ON true
-        WHERE f.server=$2 AND f.last_seen_at >= now()-($1*interval '1 minute')
-        ORDER BY f.callsign`,
-      [config.FDR_RETAIN_MINUTES, server])).rows.map(row => {
-        // Routes are served by /map/routes instead: dozens of points per flight would multiply the
-        // size of a feed the map re-reads on every FDR signal. has_route lets the map know one exists.
-        const { route_points: routePoints, ...data } = (row.data ?? {}) as Record<string, unknown>;
-        // What the flight panel shows of the route without fetching it: the points with a time
-        // vatSys keeps (passed, an estimate set, a hold - see routes/flights.ts mergeRouteTimes),
-        // and the next waypoint to be flown.
-        const points = Array.isArray(routePoints) ? routePoints as Array<Record<string, unknown>> : [];
-        const routeTimes = points
-          .filter(p => p && typeof p.n === "string" && (p.ato != null || p.est != null || p.hold != null))
-          .map(p => ({ n: p.n, ato: p.ato ?? null, est: p.est ?? null, hold: typeof p.hold === "number" ? p.hold : null }));
-        const nextIndex = typeof data.route_next_index === "number" ? data.route_next_index : -1;
-        const nextPoint = points.slice(Math.max(nextIndex, 0)).find(p => p && !p.z && typeof p.n === "string");
-        return { ...data, ...fromFeed(row, data), callsign: row.callsign, has_route: Array.isArray(routePoints) && routePoints.length > 1,
-          route_times: routeTimes, next_waypoint: nextIndex >= 0 && nextPoint ? nextPoint.n : null,
-          controlling_cid: row.controlling_cid, controlling_callsign: row.controlling_callsign,
-          current_sector: row.current_sector, last_seen_at: row.last_seen_at, region: row.region };
-      });
+    return aircraftSnapshot(server);
   });
 
   // Every recent FDR's route as vatSys parsed it (route_points, pushed by the plugin), with the
@@ -273,20 +448,7 @@ export async function mapRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: { server?: string } }>("/map/routes", async (request, reply) => {
     const server = parseServer(request.query.server);
     if (!server) return reply.code(400).send({ message: "A valid ?server= query parameter is required." });
-    // A record's data is whatever its plugin sent (flightSchema passes unknown fields through), so
-    // the index is read only where it is a number in range: cast blindly, one record carrying
-    // anything else failed this query for every viewer until it aged out.
-    return (await pool.query(
-      `SELECT callsign, data->'route_points' AS route_points,
-              CASE WHEN jsonb_typeof(data->'route_next_index')='number' THEN
-                CASE WHEN (data->>'route_next_index')::numeric BETWEEN 0 AND 100000
-                     THEN floor((data->>'route_next_index')::numeric)::int END
-              END AS route_next_index
-         FROM flight_data_records
-        WHERE server=$2 AND last_seen_at >= now()-($1*interval '1 minute')
-          AND jsonb_typeof(data->'route_points')='array'
-        ORDER BY callsign`,
-      [config.FDR_RETAIN_MINUTES, server])).rows;
+    return routesSnapshot(server);
   });
 
   // Every sector's static geometry, staffed or not - unlike /map/sectors, which returns owned
@@ -305,79 +467,7 @@ export async function mapRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: { server?: string } }>("/map/ops", async (request, reply) => {
     const server = parseServer(request.query.server);
     if (!server) return reply.code(400).send({ message: "A valid ?server= query parameter is required." });
-
-    const [ownerships, requests] = await Promise.all([
-      pool.query(
-        `SELECT s.name, s.callsign AS sector_callsign, s.type, s.frequency,
-                o.controller_cid, o.controller_callsign, o.last_seen_online_at, o.created_at, o.updated_at
-           FROM sector_ownerships o JOIN sectors s ON s.id=o.sector_id
-          WHERE o.server=$1 ORDER BY s.name`, [server]),
-      pool.query(
-        `SELECT r.id, r.group_id, s.name AS sector, r.requesting_cid, r.requesting_callsign,
-                r.target_cid, r.target_callsign, r.created_at, r.rejected_at
-           FROM sector_requests r JOIN sectors s ON s.id=r.sector_id
-          WHERE r.server=$1 AND (r.rejected_at IS NULL OR r.rejected_at >= now()-interval '10 minutes')
-          ORDER BY r.created_at`, [server])
-    ]);
-
-    const timeoutMs = config.PRESENCE_TIMEOUT_SECONDS * 1000;
-    const now = Date.now();
-    const isFlow = (callsign: string | null | undefined) => !!callsign && callsign.toUpperCase().endsWith("_FMP");
-
-    type OpsController = {
-      cid: number; callsign: string; is_flow: boolean; online: boolean; last_seen_at: string | null;
-      home_sector: string | null; type: string | null; frequency: string | null; sectors: string[];
-    };
-    const controllers = new Map<string, OpsController>();
-    for (const row of ownerships.rows) {
-      const key = `${row.controller_cid}|${row.controller_callsign}`;
-      let controller = controllers.get(key);
-      if (!controller) {
-        controller = {
-          cid: row.controller_cid, callsign: row.controller_callsign, is_flow: isFlow(row.controller_callsign),
-          online: false, last_seen_at: null, home_sector: null, type: null, frequency: null, sectors: []
-        };
-        controllers.set(key, controller);
-      }
-      controller.sectors.push(row.name);
-      const seen = row.last_seen_online_at ? new Date(row.last_seen_online_at) : null;
-      if (seen && (!controller.last_seen_at || seen.getTime() > new Date(controller.last_seen_at).getTime())) {
-        controller.last_seen_at = seen.toISOString();
-        controller.online = now - seen.getTime() < timeoutMs;
-      }
-      // The "home" position is the sector whose own callsign is the controller's login callsign -
-      // the same rule /map/controllers uses. Someone covering only other positions has none.
-      if (row.sector_callsign && row.sector_callsign.toUpperCase() === String(row.controller_callsign).toUpperCase()) {
-        controller.home_sector = row.name;
-        controller.type = row.type;
-        controller.frequency = row.frequency;
-      }
-    }
-
-    // Airspace worked by controllers without the plugin (external-control.ts): held, but not
-    // through OzServer, so drawn apart from the ownerships above.
-    const external = await externalHoldings(pool, server);
-
-    return {
-      server,
-      generated_at: new Date().toISOString(),
-      presence_timeout_seconds: config.PRESENCE_TIMEOUT_SECONDS,
-      external: [...external.holdings.values()].sort((a, b) => a.sector.localeCompare(b.sector)),
-      external_controllers: external.controllers,
-      ownerships: ownerships.rows.map(row => ({
-        sector: row.name, cid: row.controller_cid, callsign: row.controller_callsign,
-        since: row.updated_at ?? row.created_at, last_seen_at: row.last_seen_online_at
-      })),
-      controllers: [...controllers.values()].sort((a, b) =>
-        (typePriority[a.type ?? ""] ?? 99) - (typePriority[b.type ?? ""] ?? 99) || a.callsign.localeCompare(b.callsign)),
-      requests: requests.rows.map(row => ({
-        id: Number(row.id), group_id: row.group_id, sector: row.sector,
-        requesting_cid: row.requesting_cid, requesting_callsign: row.requesting_callsign,
-        target_cid: row.target_cid, target_callsign: row.target_callsign,
-        is_flow_relief: isFlow(row.requesting_callsign),
-        created_at: row.created_at, rejected_at: row.rejected_at
-      }))
-    };
+    return opsSnapshot(server);
   });
 
   // Every ATIS the map can draw, in one shape: those a vatSys ATIS plugin published (network_atis
@@ -387,80 +477,13 @@ export async function mapRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: { server?: string } }>("/map/atis", async (request, reply) => {
     const server = parseServer(request.query.server);
     if (!server) return reply.code(400).send({ message: "A valid ?server= query parameter is required." });
-    // ?server= scopes the atis_broadcasts half only: network_atis has no server column, so the
-    // published ones are the same on every view.
-    const published = (await pool.query(
-      `SELECT a.icao,a.callsign,a.atis_letter,a.type,a.frequency,a.content,a.changed,a.issued,a.received_at,
-              p.default_lat AS lat,p.default_lon AS lon,p.region
-         FROM network_atis a JOIN positions p ON p.asmgcs_airport=a.icao`)).rows;
-    const pushed = (await pool.query(
-      `SELECT a.icao,a.atis_letter,a.frequency,a.content,a.last_seen_at,
-              p.default_lat AS lat,p.default_lon AS lon,p.region
-         FROM atis_broadcasts a JOIN positions p ON p.asmgcs_airport=a.icao
-        WHERE a.server=$2 AND a.last_seen_at >= now()-($1*interval '1 minute')
-          AND NOT EXISTS (SELECT 1 FROM network_atis n WHERE n.icao=a.icao)`,
-      [config.ATIS_RETAIN_MINUTES, server])).rows;
-    // Every ATIS station connected to the live network, or null when the feed has nothing to say.
-    const feed = (await vatsimData())?.atis;
-    const onNetwork = feed ? new Set(feed.map(station => station.callsign.toUpperCase())) : null;
-    // A pushed ATIS has no station callsign on record; vatSys connects one as <ICAO>_ATIS. Only the
-    // live view can ask the feed about it - a SweatBox ATIS is never listed there.
-    const pushedOnNetwork = server === "live" ? onNetwork : null;
-    return [
-      ...published.map(row => mapAtis(row, row.type, row.frequency, row.issued, row.changed,
-        atisConnected(row.callsign, row.received_at, onNetwork))),
-      // atis_broadcasts holds no issue time, so the time it last reached us stands in, and it
-      // records no change markers.
-      ...pushed.map(row => mapAtis(row, "atis", fsdFrequency(row.frequency), row.last_seen_at, [],
-        atisConnected(`${row.icao}_ATIS`, row.last_seen_at, pushedOnNetwork)))
-    ];
+    return atisSnapshot(server);
   });
 
   app.get<{ Querystring: { server?: string } }>("/map/controllers", async (request, reply) => {
     const server = parseServer(request.query.server);
     if (!server) return reply.code(400).send({ message: "A valid ?server= query parameter is required." });
-
-    // A SweatBox connection never appears on VATSIM's datafeed, so anything but `live` reads
-    // sector_ownerships instead, in the same response shape. One row per controller, not per
-    // sector they own: only the sector whose callsign is the controller's own (their "home"
-    // position) contributes a row, the same rule the live branch applies to the datafeed.
-    if (server !== "live") {
-      const rows = (await pool.query(
-        `SELECT s.name AS sector_name, s.type, s.frequency, s.region, o.controller_cid AS cid, o.controller_callsign AS callsign
-           FROM sector_ownerships o JOIN sectors s ON s.id=o.sector_id
-          WHERE o.server=$1 AND s.callsign=o.controller_callsign`, [server])).rows;
-      // And the controllers without the plugin that the plugins can see (external-control.ts), on
-      // the position named by their callsign, or failing that the first sector they work.
-      const external = await externalHoldings(pool, server);
-      const shapes = new Map((await pool.query("SELECT name,callsign,type,region FROM sectors WHERE name=ANY($1)",
-        [external.controllers.flatMap(controller => controller.sectors)])).rows.map(row => [row.name, row]));
-      const externalRows = external.controllers.map(controller => {
-        const home = controller.sectors.map(name => shapes.get(name)).find(sector => sector?.callsign?.toUpperCase() === controller.callsign)
-          ?? shapes.get(controller.sectors[0] ?? "");
-        return {
-          cid: controller.cid, callsign: controller.callsign, frequencies: controller.frequencies.map(Number),
-          sector_name: home?.name ?? null, type: home?.type ?? null, region: home?.region ?? null, is_ozserver: false
-        };
-      });
-      return [...rows.map(row => ({
-        cid: row.cid, callsign: row.callsign,
-        frequencies: row.frequency ? [Number(row.frequency)] : [],
-        sector_name: row.sector_name, type: row.type, region: row.region, is_ozserver: true
-      })), ...externalRows].sort((a, b) => (typePriority[a.type ?? ""] ?? 99) - (typePriority[b.type ?? ""] ?? 99)
-        || (a.sector_name ?? "").localeCompare(b.sector_name ?? ""));
-    }
-
-    const data = await vatsimData();
-    const sectors = new Map((await pool.query("SELECT name,callsign,type,region FROM sectors WHERE callsign IS NOT NULL")).rows.map(row => [row.callsign, row]));
-    const owners = new Set((await pool.query("SELECT DISTINCT controller_cid FROM sector_ownerships WHERE server=$1", [server])).rows.map(row => row.controller_cid));
-    const frequencies = new Map((await afvTransceivers()).map(entry => [entry.callsign,
-      [...new Set((entry.transceivers ?? []).map(item => Math.round(item.frequency / 1000) / 1000))]]));
-    return (data?.controllers ?? []).filter(controller => sectors.has(controller.callsign)).map(controller => {
-      const sector = sectors.get(controller.callsign)!;
-      return { cid: controller.cid, callsign: controller.callsign,
-        frequencies: frequencies.get(controller.callsign) ?? [Number(controller.frequency)],
-        sector_name: sector.name, type: sector.type, region: sector.region, is_ozserver: owners.has(controller.cid) };
-    }).sort((a, b) => (typePriority[a.type] ?? 99) - (typePriority[b.type] ?? 99) || a.sector_name.localeCompare(b.sector_name));
+    return controllersSnapshot(server);
   });
 
   // A passthrough of VATSIM's AFV feed, which covers the live network only, so it takes no

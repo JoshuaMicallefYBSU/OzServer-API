@@ -140,6 +140,11 @@ an invalid value stops the process rather than being guessed at.
 | `DISCORD_LIVE_WEBHOOK_URL` | unset | When set, live network stats (online controllers, tags by FIR) are kept up to date in this webhook's channel - see `src/live-stats.ts` |
 | `DISCORD_LIVE_MESSAGE_IDS` | unset | Messages already in that channel to edit instead of posting new ones, as `controllers=<id>,fir_tags=<id>`. Only read until the ids are recorded in the database |
 | `LIVE_STATS_INTERVAL_SECONDS` | `60` | How often the live stats are refreshed (30 at least) |
+| `RECORD_EVENTS` | `true` | Whether the live network is recorded during the division's events - see [Event recordings](#event-recordings) |
+| `EVENTS_DIVISION` | `PAC` | VATSIM division whose events are recorded |
+| `EVENTS_SYNC_MINUTES` | `10` | How often the event list is read from my.vatsim.net |
+| `RECORD_INTERVAL_SECONDS` | `15` | Time between recorded frames |
+| `RECORD_LEAD_MINUTES` / `RECORD_TRAIL_MINUTES` | `15` / `30` | Minutes recorded before an event starts and after it ends |
 
 ## API reference
 
@@ -198,10 +203,22 @@ answers `401`.
 | `GET /map/aircraft?server=` · `GET /map/routes?server=` | Current flight records, and their routes. On live, a record no plugin has updated for 15 s is placed from the VATSIM datafeed (pulled every 15 s), marked with `datafeed_position_at` |
 | `GET /map/atis?server=` | Every ATIS that can be placed on the map, with whether its station is still connected |
 | `GET /map/traffic` · `GET /map/pilots` | Network traffic inside OzServer's airspace, from the VATSIM datafeed |
+| `GET /records` · `GET /records/:id` | The division's events and whether each was recorded; one event with the times of its frames |
+| `GET /records/:id/frames?from=&to=` | Recorded frames (epoch seconds, at most 30 minutes at a time) - see [Event recordings](#event-recordings) |
 | `GET /afv/transceivers` | VATSIM's AFV transceiver feed, cached |
 | `GET /client-logs` | Forwarded plugin logs for diagnostics; token-protected when `CLIENT_LOGS_TOKEN` is set |
 | `GET /admin/messages` · `POST /admin/messages` · `POST /admin/messages/:id/withdraw` | Console messages: list with receipts and replies, send, withdraw. `CONSOLE_TOKEN` required; called by the website's server, never a browser |
 | `GET /health` (not under `/api/v1`) | Liveness and database connectivity |
+
+### Event recordings
+
+During each event VATSIM lists for the division (my.vatsim.net, examinations excluded), everything
+OzServer holds for the live network's traffic and airspace is saved every 15 seconds, for the
+website's `/records` ([`src/records.ts`](src/records.ts)). Frames keep only what moves; everything
+else is stored once each time it changes. Recordings are kept until deleted by hand.
+
+The public endpoints leave out what a review has no use for: sector requests, ATIS, Arrival Lists, remarks, equipment, voice flags, and
+controllers' CIDs and real names. They are still in the database.
 
 ### Events
 

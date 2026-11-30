@@ -16,6 +16,7 @@ import { mapRoutes } from "./routes/map.js";
 import { networkRoutes } from "./routes/network.js";
 import { adminMessageRoutes, protectedMessageRoutes } from "./routes/messages.js";
 import { pluginRoutes } from "./routes/plugin.js";
+import { recordRoutes } from "./routes/records.js";
 import { serverRoutes } from "./routes/servers.js";
 import { sectorRoutes } from "./routes/sectors.js";
 
@@ -81,6 +82,7 @@ export async function buildApp() {
   await app.register(async publicApi => {
     await publicAtisRoutes(publicApi);
     await mapRoutes(publicApi);
+    await recordRoutes(publicApi);
     await eventRoutes(publicApi);
     await serverRoutes(publicApi);
     await pluginRoutes(publicApi);

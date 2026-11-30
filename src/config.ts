@@ -83,7 +83,17 @@ const schema = z.object({
     .transform(value => new Map(value.split(",").map(pair => pair.trim().split("="))
       .filter((pair): pair is [string, string] => pair.length === 2 && /^\d+$/.test(pair[1] ?? ""))
       .map(([key, id]) => [key.trim(), id] as const))),
-  LIVE_STATS_INTERVAL_SECONDS: z.coerce.number().int().min(30).default(60)
+  LIVE_STATS_INTERVAL_SECONDS: z.coerce.number().int().min(30).default(60),
+  // Whether the live network is recorded during the division's events (records.ts). "false" or "0"
+  // turns it off; what has been recorded is still served.
+  RECORD_EVENTS: z.string().default("true").transform(value => !/^(false|0|no|off)$/i.test(value.trim())),
+  // The VATSIM division whose events (my.vatsim.net) are recorded.
+  EVENTS_DIVISION: z.string().trim().regex(/^\w{2,8}$/).default("PAC"),
+  EVENTS_SYNC_MINUTES: z.coerce.number().min(1).max(1440).default(10),
+  RECORD_INTERVAL_SECONDS: z.coerce.number().int().min(5).max(300).default(15),
+  // Minutes recorded before an event's start and after its end.
+  RECORD_LEAD_MINUTES: z.coerce.number().min(0).default(15),
+  RECORD_TRAIL_MINUTES: z.coerce.number().min(0).default(30)
 });
 
 export const config = schema.parse(process.env);

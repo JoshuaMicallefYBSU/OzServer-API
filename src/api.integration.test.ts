@@ -1126,6 +1126,95 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
       .toEqual([["QFA1", null], ["QFA2", 1]]);
   });
 
+  it("records frames over an event and serves them back without what is withheld", async () => {
+    const { recordFrame } = await import("./records.js");
+    await db.query("TRUNCATE record_events, record_frames");
+    await db.query(
+      `INSERT INTO record_events (id,name,start_time,end_time,airports) VALUES
+         (21853,'Milk Run',now()-interval '1 hour',now()+interval '1 hour','{YSSY}'),
+         (21900,'Next week',now()+interval '7 days',now()+interval '7 days 3 hours','{YBBN}'),
+         (21700,'Never recorded',now()-interval '7 days',now()-interval '6 days 21 hours','{}')`);
+    await post("/sectors/GRP/claim", primary);
+    const push = (extra: Record<string, unknown> = {}) => post("/fdr/batch", primary, { flights: [{
+      callsign: "QFA1", controlling_cid: primary.cid, controlling_callsign: primary.callsign, lat: -33.9, lon: 151.2, altitude: 12000,
+      route: "TESAT DCT", remarks: "/V/ SECRET", cfl_upper: 240, des_airport: "YSSY",
+      route_points: [{ n: "TESAT", lat: -33.9, lon: 151.2, est: "2026-11-30T08:00:00Z" }, { n: "YSSY", lat: -33.9, lon: 151.1 }], route_next_index: 0,
+      ...extra
+    }] });
+    // Placed by hand at whole seconds in the past: frames are stamped now(), and two in one second
+    // are one frame.
+    const frame = async (secondsAgo: number) => {
+      await recordFrame();
+      await db.query("UPDATE record_frames SET at=date_trunc('second',now())-($1*interval '1 second') WHERE at >= now()-interval '5 seconds'", [secondsAgo]);
+    };
+    await push();
+    await frame(60);
+    await push({ lat: -33.8, altitude: 15000 });
+    await frame(45);
+    await push({ lat: -33.7, cfl_upper: 350 });
+    await frame(30);
+
+    const list = (await app.inject({ method: "GET", url: "/api/v1/records", remoteAddress })).json();
+    expect(list.map((e: { id: number; status: string; frame_count: number }) => [e.id, e.status, e.frame_count]))
+      .toEqual([[21900, "upcoming", 0], [21853, "recording", 3], [21700, "missing", 0]]);
+
+    const event = (await app.inject({ method: "GET", url: "/api/v1/records/21853", remoteAddress })).json();
+    expect(event.frames).toHaveLength(3);
+    const response = await app.inject({ method: "GET", remoteAddress,
+      url: `/api/v1/records/21853/frames?from=${event.frames[0]}&to=${event.frames[2] + 1}` });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).not.toContain("SECRET");
+    expect(response.body).not.toContain(String(primary.cid));
+    const { columns, frames, blobs } = response.json();
+    const cell = (index: number, column: string) => frames[index].aircraft[0][columns.indexOf(column)];
+    expect([0, 1, 2].map(i => cell(i, "lat"))).toEqual([-33.9, -33.8, -33.7]);
+    // Moving alone stores nothing new; a new cleared level does, and the route never changed.
+    expect(cell(1, "detail")).toBe(cell(0, "detail"));
+    expect(cell(2, "detail")).not.toBe(cell(1, "detail"));
+    expect(cell(2, "route")).toBe(cell(0, "route"));
+    expect(frames[2].ops).toBe(frames[0].ops);
+    expect(blobs[cell(2, "detail")]).toMatchObject({ cfl_upper: 350, route: "TESAT DCT", controlling_callsign: primary.callsign });
+    expect(blobs[cell(0, "detail")].route_times).toEqual([{ n: "TESAT", ato: null, est: "2026-11-30T08:00:00Z", hold: null }]);
+    expect(blobs[cell(0, "route")][0]).toEqual({ n: "TESAT", lat: -33.9, lon: 151.2 });
+    expect(blobs[frames[0].ops].controllers[0]).toMatchObject({ callsign: primary.callsign, online: true });
+    // Saved in full, whatever is served.
+    expect((await db.query("SELECT 1 FROM record_blobs WHERE data->>'remarks'='/V/ SECRET'")).rowCount).toBeGreaterThan(0);
+
+    for (const [url, code] of [["/records/99", 404], ["/records/abc", 404], ["/records/21853/frames", 422],
+      ["/records/21853/frames?from=0&to=9999", 422]] as const) {
+      expect((await app.inject({ method: "GET", url: `/api/v1${url}`, remoteAddress })).statusCode).toBe(code);
+    }
+  });
+
+  it("keeps an event that has begun, and drops one cancelled before it began", async () => {
+    const { syncEvents } = await import("./records.js");
+    await db.query("TRUNCATE record_events");
+    await db.query(
+      `INSERT INTO record_events (id,name,start_time,end_time) VALUES
+         (1,'Running',now()-interval '1 hour',now()+interval '1 hour'),
+         (2,'Cancelled',now()+interval '1 day',now()+interval '2 days')`);
+    const listed = { id: 3, type: "Event", name: "Listed", start_time: new Date(Date.now() + 86_400_000).toISOString(),
+      end_time: new Date(Date.now() + 90_000_000).toISOString(), airports: [{ icao: "YSSY" }], organisers: [{ division: "PAC" }] };
+    const realFetch = globalThis.fetch;
+    const answer = (body: unknown, status = 200) => { globalThis.fetch = (async () => new Response(JSON.stringify(body), { status })) as typeof fetch; };
+    const ids = async () => (await db.query("SELECT id FROM record_events ORDER BY id")).rows.map(row => row.id);
+    try {
+      answer({ data: [] });
+      await syncEvents();
+      answer({}, 500);
+      expect(await syncEvents()).toBeNull();
+      expect(await ids()).toEqual([1, 2]);
+      answer({ data: [listed] });
+      await syncEvents();
+      expect(await ids()).toEqual([1, 3]);
+      answer({ data: [{ ...listed, name: "Renamed" }] });
+      await syncEvents();
+      expect((await db.query("SELECT name FROM record_events WHERE id=3")).rows[0].name).toBe("Renamed");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   it("limits how fast one address may call", async () => {
     const limited = await (await import("./app.js")).buildApp();
     try {
