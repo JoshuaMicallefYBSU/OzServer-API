@@ -128,7 +128,7 @@ an invalid value stops the process rather than being guessed at.
 | `NETWORK_ATIS_RETAIN_MINUTES` | `90` | Lifetime of a published ATIS after its last publish |
 | `RATE_LIMIT_PER_10S` | `300` | Requests one address may make per ten seconds before `429` |
 | `MAX_EVENT_SUBSCRIBERS` | `500` | Event streams held open at once |
-| `CLIENT_LOGS_TOKEN` | unset | When set (16+ characters), required to read `GET /client-logs` |
+| `CLIENT_LOGS_TOKEN` | unset | Reads `GET /client-logs` (16+ characters). `CONSOLE_TOKEN` reads it too; with neither set it is public |
 | `ATIS_TOKEN` | unset | When set (16+ characters), required to publish with `PUT /vatsim/atis/:icao` |
 | `CONSOLE_TOKEN` | unset | Required (24+ characters, as a bearer token) by `/admin/messages`, which the website's /console sends developer messages through. Unset turns those routes off |
 | `MESSAGE_RETAIN_DAYS` | `14` | Days a console message, with its receipts and replies, is kept after it expires |
@@ -206,7 +206,7 @@ answers `401`.
 | `GET /records` · `GET /records/:id` | The division's events and whether each was recorded; one event with the times of its frames. `:id` is the VATSIM event id or the event's `slug` (`30nov26-spilled-milk-run-monday`) |
 | `GET /records/:id/frames?from=&to=` | Recorded frames (epoch seconds, at most 30 minutes at a time) - see [Event recordings](#event-recordings) |
 | `GET /afv/transceivers` | VATSIM's AFV transceiver feed, cached |
-| `GET /client-logs` | Forwarded plugin logs for diagnostics; token-protected when `CLIENT_LOGS_TOKEN` is set |
+| `GET /client-logs` | Forwarded plugin logs for diagnostics. `CLIENT_LOGS_TOKEN` or `CONSOLE_TOKEN` required when either is set |
 | `GET /admin/messages` · `POST /admin/messages` · `POST /admin/messages/:id/withdraw` | Console messages: list with receipts and replies, send, withdraw. `CONSOLE_TOKEN` required; called by the website's server, never a browser |
 | `GET /health` (not under `/api/v1`) | Liveness and database connectivity |
 
@@ -397,9 +397,9 @@ the website.
   Treat this API as a coordination service between cooperating controllers, not an authority.
 - **Rate limiting** is per address, in memory, and deliberately generous: a controller wrongly
   turned away stops heart-beating and loses sectors.
-- **Optional shared tokens** protect the two endpoints that warrant it: `CLIENT_LOGS_TOKEN` for
-  reading forwarded logs (which name controllers) and `ATIS_TOKEN` for publishing ATIS. Both are
-  unset by default; set `CLIENT_LOGS_TOKEN` on any public deployment.
+- **Optional shared tokens** protect the two endpoints that warrant it: `CLIENT_LOGS_TOKEN` or
+  `CONSOLE_TOKEN` for reading forwarded logs (which name controllers) and `ATIS_TOKEN` for
+  publishing ATIS. All are unset by default; set one of the first two on any public deployment.
 - **CORS** allows `GET` from `WEBSITE_ORIGIN` only.
 - **No secrets in the repository.** Configuration comes from the environment; `.env` is ignored.
 

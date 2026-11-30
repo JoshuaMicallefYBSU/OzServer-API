@@ -73,7 +73,7 @@ export async function protectedClientLogRoutes(app: FastifyInstance): Promise<vo
 // The read side - a diagnostics tool driven by a person (by hand for an investigation, and by
 // /console for a live tail), not an operation a controller identity stands behind. Deliberately
 // outside pluginAuth, which demands a controller identity and a server and so would make the
-// optional `server` filter below impossible to omit. CLIENT_LOGS_TOKEN gates it when set.
+// optional `server` filter below impossible to omit. Either token below opens it.
 export async function publicClientLogRoutes(app: FastifyInstance): Promise<void> {
   // Ordered oldest-first because these are read as a narrative, and limited to a recent window by
   // default - the usual question is "what were all of them doing when this happened".
@@ -87,11 +87,13 @@ export async function publicClientLogRoutes(app: FastifyInstance): Promise<void>
     token?: string;
   } }>(
     "/client-logs", async (request, reply) => {
-      // Optional gate - see CLIENT_LOGS_TOKEN. Everything this returns names a controller.
-      if (config.CLIENT_LOGS_TOKEN) {
+      // Everything this returns names a controller, so it needs CLIENT_LOGS_TOKEN or the console's
+      // own CONSOLE_TOKEN, whichever are set. Open only where neither is: a development API.
+      const accepted = [config.CLIENT_LOGS_TOKEN, config.CONSOLE_TOKEN].filter((token): token is string => !!token);
+      if (accepted.length > 0) {
         const header = request.headers.authorization;
         const presented = header?.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : request.query.token;
-        if (!tokenMatches(presented, config.CLIENT_LOGS_TOKEN)) {
+        if (!accepted.some(token => tokenMatches(presented, token))) {
           return reply.code(401).send({ message: "A valid token is required to read client logs." });
         }
       }

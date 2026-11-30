@@ -400,9 +400,15 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     expect((await post("/sector-requests/not-a-number/reject", extender)).statusCode).toBe(403);
     expect((await post("/sector-requests/accept-batch", extender, { request_ids: "1,2" })).statusCode).toBe(422);
     expect((await post("/sectors/INA/claim", extender, { exclude: "INA" })).statusCode).toBe(422);
-    expect((await app.inject({ method: "GET", url: "/api/v1/client-logs?since=banana" })).statusCode).toBe(400);
-    expect((await app.inject({ method: "GET", url: "/api/v1/client-logs?limit=-5" })).statusCode).toBe(400);
-    expect((await app.inject({ method: "GET", url: "/api/v1/client-logs?since=2%20hours&limit=10" })).statusCode).toBe(200);
+    const logs = async (query: string, token = consoleToken) => (await app.inject({
+      method: "GET", url: `/api/v1/client-logs?${query}`, headers: token ? { authorization: `Bearer ${token}` } : {}
+    })).statusCode;
+    expect(await logs("since=banana")).toBe(400);
+    expect(await logs("limit=-5")).toBe(400);
+    expect(await logs("since=2%20hours&limit=10")).toBe(200);
+    // They name controllers: not readable without the token.
+    expect(await logs("since=2%20hours&limit=10", "")).toBe(401);
+    expect(await logs("since=2%20hours&limit=10", "not-the-console-token-000")).toBe(401);
     expect((await app.inject({ method: "GET", url: "/api/v1/events" })).statusCode).toBe(400);
   });
 

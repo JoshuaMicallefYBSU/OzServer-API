@@ -37,9 +37,9 @@ const schema = z.object({
   RATE_LIMIT_PER_10S: z.coerce.number().int().positive().default(300),
   // Open /events streams the process will hold at once, across every address (see events.ts).
   MAX_EVENT_SUBSCRIBERS: z.coerce.number().int().positive().default(500),
-  // When set, GET /client-logs requires it (Authorization: Bearer, or ?token=). Unset leaves the
-  // endpoint public, and it returns every controller's CID, callsign and decision log for the last
-  // day. At least 16 characters.
+  // Reads GET /client-logs (Authorization: Bearer, or ?token=), which returns every controller's CID,
+  // callsign and decision log for the last day. CONSOLE_TOKEN reads it too; only with neither set is
+  // the endpoint public. At least 16 characters.
   CLIENT_LOGS_TOKEN: z.string().trim().min(16).optional(),
   // When set, PUT /api/v1/vatsim/atis/:icao requires it (Authorization: Bearer, or ?token=), and
   // the ATIS plugin must be given the same value. Unset leaves publishing an ATIS open to anyone
