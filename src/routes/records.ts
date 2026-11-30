@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { pool } from "../db.js";
-import { AIRCRAFT_COLUMNS, WINDOW_FROM, WINDOW_TO, windowParameters } from "../records.js";
+import { AIRCRAFT_COLUMNS, eventSlugs, WINDOW_FROM, WINDOW_TO, windowParameters } from "../records.js";
 
 // The website's /records: the division's events and the frames recorded over each (records.ts).
 // Public, like /map.
@@ -34,10 +34,19 @@ function status(event: { window_from: Date; window_to: Date }, frames: number): 
   return frames > 0 ? "recorded" : "missing";
 }
 
-// An event id is an integer column: anything that is not one is an event that does not exist.
+// The event a request names, by its slug or its VATSIM id, with its slug. One that is neither - an
+// id is an integer column - is an event that does not exist.
 async function findEvent(value: string) {
-  if (!/^[0-9]{1,9}$/.test(value)) return undefined;
-  return (await pool.query(`${EVENT_SELECT} WHERE id=$3`, [...windowParameters(), Number(value)])).rows[0];
+  const byId = /^[0-9]{1,9}$/.test(value);
+  if (!byId && !/^[0-9]{2}[a-z]{3}[0-9]{2}-[a-z0-9-]{1,140}$/.test(value)) return undefined;
+  // Every event, since a slug depends on the others of its name that day. There are a few hundred a
+  // year at most.
+  const all = (await pool.query("SELECT id,name,start_time FROM record_events")).rows;
+  const slugs = eventSlugs(all);
+  const id = byId ? Number(value) : [...slugs].find(([, slug]) => slug === value)?.[0];
+  if (id === undefined) return undefined;
+  const event = (await pool.query(`${EVENT_SELECT} WHERE id=$3`, [...windowParameters(), id])).rows[0];
+  return event && { ...event, slug: slugs.get(id) };
 }
 
 export async function recordRoutes(app: FastifyInstance): Promise<void> {
@@ -49,7 +58,8 @@ export async function recordRoutes(app: FastifyInstance): Promise<void> {
          LEFT JOIN LATERAL (SELECT count(*)::int AS frame_count, min(at) AS first_frame_at, max(at) AS last_frame_at
                               FROM record_frames WHERE at BETWEEN e.window_from AND e.window_to) f ON true
         ORDER BY e.start_time DESC`, windowParameters())).rows;
-    return rows.map(row => ({ ...row, status: status(row, row.frame_count) }));
+    const slugs = eventSlugs((await pool.query("SELECT id,name,start_time FROM record_events")).rows);
+    return rows.map(row => ({ ...row, slug: slugs.get(row.id), status: status(row, row.frame_count) }));
   });
 
   // frames: the time of each, in epoch seconds, oldest first.

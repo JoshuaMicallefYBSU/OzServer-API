@@ -1160,6 +1160,10 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
 
     const event = (await app.inject({ method: "GET", url: "/api/v1/records/21853", remoteAddress })).json();
     expect(event.frames).toHaveLength(3);
+    // By its name as well as its id.
+    expect(event.slug).toMatch(/^\d\d[a-z]{3}\d\d-milk-run$/);
+    expect((await app.inject({ method: "GET", url: `/api/v1/records/${event.slug}`, remoteAddress })).json().id).toBe(21853);
+    expect((await app.inject({ method: "GET", url: `/api/v1/records/${event.slug}-9`, remoteAddress })).statusCode).toBe(404);
     const response = await app.inject({ method: "GET", remoteAddress,
       url: `/api/v1/records/21853/frames?from=${event.frames[0]}&to=${event.frames[2] + 1}` });
     expect(response.statusCode).toBe(200);

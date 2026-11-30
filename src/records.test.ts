@@ -33,6 +33,21 @@ describe("parseVatsimEvents", () => {
   });
 });
 
+describe("eventSlugs", () => {
+  it("names an event by its UTC date and name, and numbers a second of the same name that day", () => {
+    const at = (iso: string) => new Date(iso);
+    expect([...records.eventSlugs([
+      { id: 7, name: "Spilled Milk Run Monday", start_time: at("2026-11-30T09:00:00Z") },
+      { id: 5, name: "Spilled Milk Run Monday", start_time: at("2026-11-30T07:00:00Z") },
+      { id: 8, name: "Captain's  Caf\u00e9: NZ/AU!", start_time: at("2026-12-05T23:00:00Z") },
+      { id: 9, name: "\u2708", start_time: at("2027-01-01T00:00:00Z") }
+    ])].sort((a, b) => a[0] - b[0])).toEqual([
+      [5, "30nov26-spilled-milk-run-monday"], [7, "30nov26-spilled-milk-run-monday-2"],
+      [8, "05dec26-captains-cafe-nz-au"], [9, "01jan27-event"]
+    ]);
+  });
+});
+
 describe("compactAircraft", () => {
   const flight = { callsign: "QFA1", lat: -33, lon: 151, altitude: 35000, remarks: "/V/", cfl_upper: 35000, last_seen_at: "a", eta: "b" };
   const route = { callsign: "QFA1", route_next_index: 1, route_points: [{ n: "A", lat: 1, lon: 2, ato: "x" }, { n: "B", lat: 3, lon: 4, est: "y", hold: 60 }] };

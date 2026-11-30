@@ -42,6 +42,34 @@ const vatsimEventSchema = z.object({
   }).passthrough()).nullish()
 }).passthrough();
 
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+// What the website's address calls an event: the UTC date it starts and its name, as in
+// 30nov26-spilled-milk-run-monday.
+export function eventSlug(event: { name: string; start_time: Date }): string {
+  const date = event.start_time;
+  const day = String(date.getUTCDate()).padStart(2, "0") + MONTHS[date.getUTCMonth()] + String(date.getUTCFullYear()).slice(-2);
+  // Accents and apostrophes go without leaving a gap; anything else that is not a letter or digit is one.
+  const name = event.name.normalize("NFKD").replace(/[\u0300-\u036f'\u2019]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").slice(0, 120).replace(/^-+|-+$/g, "");
+  return `${day}-${name || "event"}`;
+}
+
+// Each event's slug, by id. Two of the same name on the same day are told apart by a number: the
+// lowest id has the plain one, so it keeps its address when the other is added.
+export function eventSlugs(events: Array<{ id: number; name: string; start_time: Date }>): Map<number, string> {
+  const slugs = new Map<number, string>();
+  const used = new Set<string>();
+  for (const event of [...events].sort((a, b) => a.id - b.id)) {
+    const base = eventSlug(event);
+    let slug = base;
+    for (let n = 2; used.has(slug); n++) slug = `${base}-${n}`;
+    used.add(slug);
+    slugs.set(event.id, slug);
+  }
+  return slugs;
+}
+
 // Links and banners are put on the website's page as they are, so only web addresses are kept.
 const webUrl = (value: string | null | undefined) => value && /^https?:\/\//i.test(value) ? value : null;
 

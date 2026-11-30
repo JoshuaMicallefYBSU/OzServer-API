@@ -203,7 +203,7 @@ answers `401`.
 | `GET /map/aircraft?server=` · `GET /map/routes?server=` | Current flight records, and their routes. On live, a record no plugin has updated for 15 s is placed from the VATSIM datafeed (pulled every 15 s), marked with `datafeed_position_at` |
 | `GET /map/atis?server=` | Every ATIS that can be placed on the map, with whether its station is still connected |
 | `GET /map/traffic` · `GET /map/pilots` | Network traffic inside OzServer's airspace, from the VATSIM datafeed |
-| `GET /records` · `GET /records/:id` | The division's events and whether each was recorded; one event with the times of its frames |
+| `GET /records` · `GET /records/:id` | The division's events and whether each was recorded; one event with the times of its frames. `:id` is the VATSIM event id or the event's `slug` (`30nov26-spilled-milk-run-monday`) |
 | `GET /records/:id/frames?from=&to=` | Recorded frames (epoch seconds, at most 30 minutes at a time) - see [Event recordings](#event-recordings) |
 | `GET /afv/transceivers` | VATSIM's AFV transceiver feed, cached |
 | `GET /client-logs` | Forwarded plugin logs for diagnostics; token-protected when `CLIENT_LOGS_TOKEN` is set |
