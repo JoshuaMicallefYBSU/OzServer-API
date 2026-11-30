@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { z } from "zod";
+import { noteAuthorityLeft } from "../authority.js";
 import { config } from "../config.js";
 import { writeDiagnosticLog } from "../diagnostics.js";
 import { pool, transaction } from "../db.js";
@@ -510,6 +511,7 @@ async function transferRequest(client: pg.PoolClient, identity: ControllerIdenti
         AND (controlling_cid IS DISTINCT FROM $2 OR controlling_callsign IS DISTINCT FROM $3)
       RETURNING callsign`,
     [rows.map(row => row.name), request.requesting_cid, request.requesting_callsign, identity.cid, identity.callsign, identity.server])).rows.map(row => row.callsign);
+  for (const callsign of transferredFlights) noteAuthorityLeft(identity.server, callsign, identity.cid);
 
   await writeDiagnosticLog(client, identity, "ServerSector", `Accepted request #${id} for ${request.name}`, {
     action: "request_accept",

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { hadAuthorityRecently, noteAuthorityLeft } from "../authority.js";
 import { config } from "../config.js";
 import { writeDiagnosticLog } from "../diagnostics.js";
 import { pool, transaction } from "../db.js";
@@ -159,8 +160,12 @@ async function upsert(flights: Array<z.infer<typeof flightSchema>>, identity: Co
         && !acceptsHandoff
         && !reportsUntracked
         && !keepAwayAuthority) {
-        await writeDiagnosticLog(client, identity, "ServerFDR", `Rejected ${flight.callsign} update; authority is still ${existing.controlling_callsign}`, {
-          action: "fdr_update_rejected",
+        // The last update of the controller it has just left is the tail of a handoff, not a conflict.
+        const superseded = hadAuthorityRecently(identity.server, flight.callsign, identity.cid);
+        await writeDiagnosticLog(client, identity, "ServerFDR", superseded
+          ? `Superseded ${flight.callsign} update; ${existing.controlling_callsign} now has it`
+          : `Rejected ${flight.callsign} update; authority is still ${existing.controlling_callsign}`, {
+          action: superseded ? "fdr_update_superseded" : "fdr_update_rejected",
           fdr_callsign: flight.callsign,
           reason: callerOwnsCurrentSector ? "handover_state_does_not_take_authority" : "existing_authority_holds_sectors",
           recorded_state: recordedState ?? null,
@@ -202,6 +207,9 @@ async function upsert(flights: Array<z.infer<typeof flightSchema>>, identity: Co
          controlling_cid=excluded.controlling_cid,controlling_callsign=excluded.controlling_callsign,
          current_sector=excluded.current_sector,data=flight_data_records.data || excluded.data,last_seen_at=now()`,
         [callsign, storedCid, storedCallsign, current_sector, JSON.stringify(data), identity.server]);
+
+      if (existing?.controlling_cid && existing.controlling_cid !== storedCid)
+        noteAuthorityLeft(identity.server, callsign, existing.controlling_cid);
 
       const changed = !existing
         || existing.controlling_cid !== storedCid

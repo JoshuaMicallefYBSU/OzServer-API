@@ -480,6 +480,12 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
       // And the giver's late push does not take it back.
       expect((await held(extender, "STATE_HANDOVER")).json().results).toEqual([{ callsign: "QFA1", updated: false }]);
       expect((await record()).controlling_cid).toBe(third.cid);
+
+      // It is logged as the tail of the handoff, not as a refusal.
+      const logged = (await db.query(
+        "SELECT controller_cid FROM client_logs WHERE category='ServerFDR' AND context->>'action'=$1 AND context->>'fdr_callsign'='QFA1' AND logged_at > now()-interval '30 seconds' AND controller_cid=$2",
+        ["fdr_update_superseded", extender.cid])).rowCount;
+      expect(logged).toBe(1);
     });
 
     it("takes an untracked report from the controller holding the FDR's data authority sector, and no one else", async () => {
