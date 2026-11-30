@@ -27,8 +27,9 @@ import { latestVatsimData } from "./vatsim.js";
 //     - as a plugin's vatSys shows them, or on live VATSIM's datafeed.
 //  3. Their frequencies, as the plugins see them in vatSys, and on the live network VATSIM's
 //     datafeed and AFV's transceivers too (which is also how a controller nobody with the plugin
-//     can see is found). Frequencies are reused across the country, so see frequencySectors for
-//     which sector one means.
+//     can see is found). Frequencies are reused across the country, so one is matched with the
+//     sectors above first - "GUN 133.15" is Gundagai on 133.150 and nothing else - and only one
+//     that matches none of them is looked up by itself (frequencySectors).
 //  4. Everything under any of those that is a group (expandHoldings), as a claim of it would take:
 //     extending onto MUN is YWE, OXL and GTH too, unless somebody else is working one of them.
 //
@@ -455,7 +456,12 @@ async function computeExternalHoldings(db: pg.Pool | pg.PoolClient, server: stri
     }
     const anchors = controller.sectors.map(name => index.byName.get(name)!);
     const names = new Set(controller.sectors);
+    // Sector and frequency are matched together: a frequency that is one of those sectors' own has
+    // its meaning, and stands for no other sector that shares it. BN-GOL_CTR "Extending GUN 133.15"
+    // held COL as well, the sector on 133.150 in their own unit (30 Nov 2026).
+    const matched = new Set(anchors.map(anchor => normaliseFrequency(anchor.frequency)));
     for (const frequency of controller.frequencies) {
+      if (matched.has(frequency)) continue;
       for (const sector of frequencySectors(controller.callsign, frequency, index, anchors)) names.add(sector.name);
     }
     for (const name of names) {

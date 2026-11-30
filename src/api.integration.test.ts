@@ -80,6 +80,10 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     await db.query("UPDATE sectors SET frequency='128.400' WHERE name='FAR'");
     await db.query(`INSERT INTO sectors (name,full_name,callsign,type,frequency,responsible_sectors)
                     VALUES ('ZZ ADC','Zed Tower','ZZ_TWR','TWR','128.400','[]')`);
+    // GUN and COL share 133.150, and only COL is in XX's unit.
+    await db.query(`INSERT INTO sectors (name,full_name,callsign,type,frequency,responsible_sectors)
+                    VALUES ('GUN','Gundagai','YY-GUN_CTR','CTR','133.150','[]'),
+                           ('COL','Brisbane Radio (Coral)','XX-COL_FSS','FSS','133.150','[]')`);
     await db.query(
       "INSERT INTO sectors (name,full_name,callsign,type,responsible_sectors) VALUES ('XX FMP','XX FMP','XX_FMP','FMP','[]')");
     // The map places an ATIS at its airport's position, so an airport the dataset has no position
@@ -958,6 +962,18 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
       const held = await controlled(primary);
       expect(held.filter(row => row.owner.external).map(row => row.name).sort()).toEqual(["FAR", "INA"]);
       expect(held.find(row => row.name === "INA")?.owner).toMatchObject({ callsign: outsider, external: true });
+    });
+
+    it("matches a frequency with the sector they name, not another one that shares it", async () => {
+      const external = async (atis: string[]) => {
+        await report(third, [{ callsign: outsider, frequencies: ["133.150", "128.400"], sectors: [], atis }]);
+        (await import("./external-control.js")).invalidateExternalHoldings("live");
+        return (await controlled(primary)).filter(row => row.owner.external).map(row => row.name).sort();
+      };
+      // 128.400 is not GUN's, so it is still looked up by itself.
+      expect(await external(["Extending INA and GUN 133.15"])).toEqual(["FAR", "GUN", "INA"]);
+      expect(await external(["Extending Gundagai 133.15"])).toEqual(["FAR", "GUN"]);
+      expect(await external(["Extending GUN 133.15 and COL 133.15"])).toEqual(["COL", "FAR", "GUN"]);
     });
 
     it("holds every subsector of a group they extend onto, except one someone else is working", async () => {
