@@ -29,7 +29,7 @@ const STATE_VIEW_OMITS = [
   "remarks", "flight_rules", "aircraft_type", "aircraft_wake", "aircraft_equip", "aircraft_surv_equip",
   "aircraft_count", "dep_airport", "des_airport", "dep_lat", "dep_lon", "des_lat", "des_lon",
   "rfl", "tas", "eta", "eet_minutes", "text_only", "receive_only",
-  "altitude", "heading", "vertical_rate"
+  "altitude", "heading", "vertical_rate", "surveillance"
 ];
 
 function hasOwn(value: object, key: string): boolean {
