@@ -48,6 +48,35 @@ async function xml(base: string, file: string): Promise<Record<string, any>> {
 
 type Point = { lat: number; lon: number };
 
+// Spreads a corner at a pole along the pole's latitude.
+//
+// On the globe every point at 90 degrees south (or north) is the same point, and an edge from it runs
+// straight up a meridian: the combined oceanic dataset gives the Auckland Oceanic boundary (ARE) as
+// ... -60,-131 / -90,-131 / -30,163 ..., the south side being the pole itself. Drawn on a flat map,
+// and tested by /map/traffic's point-in-airspace, the edge from -90,-131 to -30,163 became a
+// diagonal across the FIR, and everything south-west of it was cut off. So the pole corner is
+// replaced by two, at the pole's latitude under each neighbour's longitude: the edges in and out
+// then run along their meridians, joined along the pole.
+function spreadPoleCorners(ring: Point[]): Point[] {
+  const closed = ring.length > 2 && ring[0]!.lat === ring[ring.length - 1]!.lat && ring[0]!.lon === ring[ring.length - 1]!.lon;
+  const open = closed ? ring.slice(0, -1) : ring;
+  if (open.length < 3 || !open.some(point => Math.abs(point.lat) >= 90)) return ring;
+  const out: Point[] = [];
+  const push = (point: Point) => {
+    const last = out[out.length - 1];
+    if (!last || last.lat !== point.lat || last.lon !== point.lon) out.push(point);
+  };
+  open.forEach((point, i) => {
+    if (Math.abs(point.lat) < 90) return push(point);
+    const before = open[(i - 1 + open.length) % open.length]!;
+    const after = open[(i + 1) % open.length]!;
+    push({ lat: point.lat, lon: before.lon });
+    push({ lat: point.lat, lon: after.lon });
+  });
+  if (closed) out.push({ ...out[0]! });
+  return out;
+}
+
 // How close (degrees, longitude scaled to ground distance) another boundary's corner has to be to an
 // edge to be treated as lying on it - about 0.6 nm.
 const SHARED_EDGE_TOLERANCE = 0.01;
@@ -132,7 +161,7 @@ for (const { profile, base, region } of datasets) {
     profile,
     region,
     boundaries: new Map(list<Record<string, any>>(volumesRoot.Boundary).map(item => [String(item["@_Name"]),
-      String(item["#text"] ?? "").split("/").filter(Boolean).map(coordinate)])),
+      spreadPoleCorners(String(item["#text"] ?? "").split("/").filter(Boolean).map(coordinate))])),
     volumes: new Map(list<Record<string, any>>(volumesRoot.Volume).map(volume => [String(volume["@_Name"]), csv(volume.Boundaries)])),
     sectors,
     shown: new Map(sectors
