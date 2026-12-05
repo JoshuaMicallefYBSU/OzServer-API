@@ -4,17 +4,15 @@ import type { Region } from "../regions.js";
 
 // Each dataset and the region (map banner - see regions.ts) its sectors and positions belong to.
 // Australia and Pacific share one: they are one airspace, split across two vatSys profiles.
-type Profile = "AUS" | "PAC" | "MEX" | "NZ" | "OCN";
+type Profile = "AUS" | "PAC" | "MEX" | "OCN";
 const datasets: Array<{ profile: Profile; base: string; region: Region }> = [
   { profile: "AUS", base: "https://raw.githubusercontent.com/vatSys/australia-dataset/master/", region: "australia" },
   { profile: "PAC", base: "https://raw.githubusercontent.com/vatSys/pacific-dataset/master/", region: "australia" },
   // VATMEX's own MMFR sector (branch "central"), not vatSys/mexico-dataset, which is far less complete.
   { profile: "MEX", base: "https://raw.githubusercontent.com/vatmex/vatmex-mmfr-sector/central/", region: "mexico" },
-  // VATNZ. Its Auckland Oceanic sectors are its own; the Pacific dataset lists NZZO only hidden.
-  { profile: "NZ", base: "https://raw.githubusercontent.com/vatSys/new-zealand-dataset/master/", region: "new-zealand" },
   // VATNZ's oceanic profile (branch "main"): the Auckland Oceanic, Tahiti and McMurdo FIRs, with
-  // Samoa, Tonga and the Cook Islands. In New Zealand's region, as it borders it: shared edges are
-  // matched only within a region. The Auckland Radio sectors, hidden in the NZ dataset, come from here.
+  // Samoa, Tonga and the Cook Islands, in the New Zealand region. VATNZ's domestic dataset
+  // (vatSys/new-zealand-dataset) is no longer imported: its sectors are dropped on the next sync.
   { profile: "OCN", base: "https://raw.githubusercontent.com/vatSys/combined-oceanic-dataset/main/", region: "new-zealand" }
 ];
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@_", trimValues: true });
@@ -155,9 +153,9 @@ for (const [name, sector] of aus.shown) if (!pac.shown.has(name)) keep(aus, sect
 const australianNames = new Set(kept.map(k => String(k.sector["@_Name"])));
 const mexClashes = [...mex.shown.keys()].filter(name => australianNames.has(name));
 for (const [name, sector] of mex.shown) if (!australianNames.has(name)) keep(mex, sector);
-// New Zealand, then its oceanic dataset, after the rest, the same way: a name an earlier dataset
-// already took is skipped and reported.
-const later = parsed.filter(dataset => dataset.profile === "NZ" || dataset.profile === "OCN");
+// The combined oceanic dataset after the rest, the same way: a name an earlier dataset already took
+// is skipped and reported.
+const later = parsed.filter(dataset => dataset.profile === "OCN");
 for (const dataset of later) {
   const taken = new Set(kept.map(k => String(k.sector["@_Name"])));
   const clashes = [...dataset.shown.keys()].filter(name => taken.has(name));
@@ -252,5 +250,5 @@ await transaction(async client => {
   await client.query("DELETE FROM positions WHERE NOT (name=ANY($1))", [seenPositions]);
 });
 
-console.log("vatSys Australia, Pacific, Mexico, New Zealand and combined oceanic sector datasets synchronized.");
+console.log("vatSys Australia, Pacific, Mexico and combined oceanic sector datasets synchronized.");
 await pool.end();
