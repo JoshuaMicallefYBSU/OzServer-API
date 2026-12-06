@@ -190,15 +190,23 @@ export async function aircraftSnapshot(server: Server) {
     return { lat: pilot.latitude, lon: pilot.longitude, altitude: pilot.altitude, ground_speed: pilot.groundspeed,
       heading: pilot.heading, on_ground: null, datafeed_position_at: new Date(pulledAt).toISOString() };
   };
+  //
+  // The aerodromes are read out of each record's data once, in the MATERIALIZED step, before the
+  // positions lookups. Compared inline (asmgcs_airport=f.data->>'dep_airport'), the data was
+  // decompressed again for every positions row scanned: with ~100 flights that took 4-8 s a read,
+  // and the map's polling then held every pool connection, timing out the plugins' own requests.
   return (await pool.query(
-    `SELECT f.*, COALESCE(cs.region, ctl.region, dep.region, des.region) AS region
-       FROM flight_data_records f
+    `WITH f AS MATERIALIZED (
+       SELECT *, data->>'dep_airport' AS dep_airport_code, data->>'des_airport' AS des_airport_code
+         FROM flight_data_records
+        WHERE server=$2 AND last_seen_at >= now()-($1*interval '1 minute'))
+     SELECT f.*, COALESCE(cs.region, ctl.region, dep.region, des.region) AS region
+       FROM f
        LEFT JOIN sectors cs ON cs.name=f.current_sector
        LEFT JOIN LATERAL (SELECT s.region FROM sector_ownerships o JOIN sectors s ON s.id=o.sector_id
                            WHERE o.server=f.server AND o.controller_callsign=f.controlling_callsign LIMIT 1) ctl ON true
-       LEFT JOIN LATERAL (SELECT region FROM positions WHERE asmgcs_airport=f.data->>'dep_airport' LIMIT 1) dep ON true
-       LEFT JOIN LATERAL (SELECT region FROM positions WHERE asmgcs_airport=f.data->>'des_airport' LIMIT 1) des ON true
-      WHERE f.server=$2 AND f.last_seen_at >= now()-($1*interval '1 minute')
+       LEFT JOIN LATERAL (SELECT region FROM positions WHERE asmgcs_airport=f.dep_airport_code LIMIT 1) dep ON true
+       LEFT JOIN LATERAL (SELECT region FROM positions WHERE asmgcs_airport=f.des_airport_code LIMIT 1) des ON true
       ORDER BY f.callsign`,
     [config.FDR_RETAIN_MINUTES, server])).rows.map(row => {
       // Routes are served by /map/routes instead: dozens of points per flight would multiply the
