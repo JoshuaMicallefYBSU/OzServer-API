@@ -172,9 +172,16 @@ export async function aircraftSnapshot(server: Server) {
   // On live, a record no plugin has updated for VATSIM_FEED_INTERVAL_MS (15 s) - nobody who can
   // see the aircraft is connected, or their client stopped sending - is placed where VATSIM's
   // datafeed has it instead: lat, lon, altitude, ground_speed and heading are the feed's, and
-  // datafeed_position_at says when that feed was pulled. last_seen_at stays the plugin's last
-  // update, and nothing is written back: the record itself is still only what a plugin sent.
-  // A completed flight keeps its own data, as does one the feed does not list.
+  // datafeed_position_at says when VATSIM had that position from the pilot. last_seen_at stays the
+  // plugin's last update, and nothing is written back: the record itself is still only what a
+  // plugin sent. A completed flight keeps its own data, as does one the feed does not list.
+  //
+  // The feed is used only where the pilot's own report (pilot.last_updated) is newer than the
+  // plugin's last update. Compared with when OzServer pulled the feed instead, a position VATSIM
+  // had from before the plugin's last update counted as newer: during Milk Run Monday on 7 Dec,
+  // every one of 46 switches from a plugin position to the feed jumped the aircraft back (1.4 nm
+  // typically) and the next plugin update jumped it forward again - rubber banding on the map and
+  // in the event recording.
   // The feed as last pulled, not waited on (a pull can take 20 s); one is started if it is due.
   const feed = server === "live" ? latestVatsimData().data : null;
   const pulledAt = feed ? vatsimDataPulledAt() : null;
@@ -185,10 +192,13 @@ export async function aircraftSnapshot(server: Server) {
     if (!(Date.now() - updated >= VATSIM_FEED_INTERVAL_MS) || pulledAt <= updated) return null;
     const pilot = feedPilots.get(String(row.callsign).toUpperCase());
     if (!pilot || !Number.isFinite(pilot.latitude) || !Number.isFinite(pilot.longitude)) return null;
+    // Without the pilot's report time the feed cannot be shown to be newer, so it is not used.
+    const reportedAt = pilot.last_updated ? Date.parse(pilot.last_updated) : NaN;
+    if (!Number.isFinite(reportedAt) || reportedAt <= updated) return null;
     // on_ground is dropped rather than carried over from a stale report: the map then reads it
     // from the feed's altitude and speed.
     return { lat: pilot.latitude, lon: pilot.longitude, altitude: pilot.altitude, ground_speed: pilot.groundspeed,
-      heading: pilot.heading, on_ground: null, datafeed_position_at: new Date(pulledAt).toISOString() };
+      heading: pilot.heading, on_ground: null, datafeed_position_at: new Date(reportedAt).toISOString() };
   };
   //
   // The aerodromes are read out of each record's data once, in the MATERIALIZED step, before the

@@ -16,6 +16,9 @@ type Controller = {
 };
 export type Pilot = {
   callsign: string; latitude: number; longitude: number; altitude: number; groundspeed: number; heading: number;
+  // When VATSIM last had a position report from the pilot (ISO 8601) - usually some seconds before
+  // the feed itself was published. See routes/map.ts aircraftSnapshot.
+  last_updated?: string;
   flight_plan?: { aircraft?: string; aircraft_short?: string; altitude?: string; arrival?: string } | null;
 };
 // `atis` is every connected ATIS station - read only for whether one is on the network at all
