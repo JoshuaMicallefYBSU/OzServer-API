@@ -106,7 +106,9 @@ export async function runMaintenance(): Promise<void> {
                              AND p.last_seen_at >= now()-($1*interval '1 minute'))
         RETURNING r.server`,
       [config.DISCONNECT_GRACE_MINUTES])).rows;
-    // Kept for a day: long enough to look into something reported the next morning. Purged by
+    // Kept for CLIENT_LOG_RETAIN_DAYS (a week): long enough to look back over a weekend's events
+    // after the fact. One day lost all but the Perf lines of the Tasman Takeover before it was
+    // reviewed. Purged by
     // created_at, not logged_at, which is the client's clock (see client-logs.ts) - a client whose
     // clock runs ahead would otherwise write rows this never removes.
     //
@@ -116,9 +118,9 @@ export async function runMaintenance(): Promise<void> {
     // evening of them.
     await client.query(
       `DELETE FROM client_logs
-        WHERE created_at < now()-interval '1 day'
-          AND (category <> 'Perf' OR created_at < now()-($1*interval '1 day'))`,
-      [config.PERF_LOG_RETAIN_DAYS]);
+        WHERE created_at < now()-($1*interval '1 day')
+          AND (category <> 'Perf' OR created_at < now()-($2*interval '1 day'))`,
+      [config.CLIENT_LOG_RETAIN_DAYS, config.PERF_LOG_RETAIN_DAYS]);
     await client.query("DELETE FROM resume_snapshots WHERE created_at < now()-($1*interval '1 minute')", [config.RESUME_WINDOW_MINUTES]);
     // Console messages, with their receipts and replies (ON DELETE CASCADE), once they have been
     // expired for MESSAGE_RETAIN_DAYS - long enough to read the answers afterwards.
