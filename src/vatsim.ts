@@ -11,8 +11,10 @@
 
 // facility 0 is an observer, and logon_time (ISO 8601) is when this connection began (see
 // external-control.ts).
-type Controller = {
-  cid: number; callsign: string; frequency?: string; name?: string; facility?: number; text_atis?: string[] | null; logon_time?: string;
+// rating is VATSIM's number for the controller's rating (5 is C1).
+export type Controller = {
+  cid: number; callsign: string; frequency?: string; name?: string; facility?: number; rating?: number;
+  text_atis?: string[] | null; logon_time?: string;
 };
 export type Pilot = {
   callsign: string; latitude: number; longitude: number; altitude: number; groundspeed: number; heading: number;

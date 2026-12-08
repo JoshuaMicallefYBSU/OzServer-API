@@ -1248,6 +1248,68 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     }
   });
 
+  it("records controller connections, counting a tag once it has been held a minute", async () => {
+    const { recordSessions } = await import("./sessions.js");
+    await db.query("TRUNCATE controller_sessions CASCADE");
+    await db.query("DELETE FROM flight_data_records WHERE server='live'");
+    await db.query("TRUNCATE record_events");
+    const logon = new Date(Date.now() - 3_600_000).toISOString();
+    const feed = [
+      { cid: 1000001, callsign: "XX-GRP_CTR", facility: 6, rating: 5, logon_time: logon },
+      // Not one of the dataset's sectors, and no plugin: not OzServer's to track.
+      { cid: 1000009, callsign: "ZZ-NOT_CTR", facility: 6, rating: 3, logon_time: logon },
+      // An observer.
+      { cid: 1000002, callsign: "XX-FAR_CTR", facility: 0, rating: 2, logon_time: logon }
+    ];
+    await db.query(
+      `INSERT INTO flight_data_records (callsign,server,controlling_callsign,data) VALUES
+         ('QFA1','live','XX-GRP_CTR','{}'), ('QFA2','live',NULL,'{"tracked_by":"XX-GRP_CTR"}'),
+         ('QFA3','live','XX-GRP_CTR','{"state":"STATE_FINISHED"}')`);
+    await db.query(
+      `INSERT INTO record_events (id,name,start_time,end_time) VALUES (77,'Overlapping Night',now()-interval '2 hours',now()+interval '1 hour')`);
+
+    const start = Date.now();
+    await recordSessions(feed, new Date(start));
+    await recordSessions(feed, new Date(start + 30_000));
+    // QFA2 handed away after half a minute: never counted.
+    await db.query("DELETE FROM flight_data_records WHERE callsign='QFA2'");
+    await recordSessions(feed, new Date(start + 61_000));
+    await recordSessions(feed, new Date(start + 75_000));
+    // QFA1 handed straight to XX-INA_CTR.
+    await db.query("UPDATE flight_data_records SET controlling_callsign='XX-INA_CTR', last_seen_at=now() WHERE callsign='QFA1'");
+    await recordSessions([...feed, { cid: 1000004, callsign: "XX-INA_CTR", facility: 6, rating: 4, logon_time: logon }], new Date(start + 80_000));
+    expect((await db.query("SELECT handoffs_in FROM controller_sessions WHERE cid=1000004")).rows).toEqual([{ handoffs_in: 1 }]);
+
+    // The test sectors are Australian, and XX-GRP_CTR has been calling as a plugin user all along.
+    const rows = (await db.query("SELECT callsign,rating,division,tags_controlled,peak_tags,plugin,handoffs_out FROM controller_sessions WHERE cid=1000001")).rows;
+    expect(rows).toEqual([{ callsign: "XX-GRP_CTR", rating: 5, division: "VATPAC", tags_controlled: 1, peak_tags: 2, plugin: true, handoffs_out: 1 }]);
+
+    // A reconnect is a connection of its own.
+    await recordSessions([{ ...feed[0]!, logon_time: new Date(start).toISOString() }], new Date(start + 90_000));
+    expect((await db.query("SELECT count(*)::int AS n FROM controller_sessions WHERE cid=1000001")).rows[0].n).toBe(2);
+
+    const read = (cid: number, token?: string) => app.inject({
+      method: "GET", url: `/api/v1/controller-sessions?cid=${cid}`, remoteAddress,
+      headers: token ? { authorization: `Bearer ${token}` } : {}
+    });
+    expect((await read(1000001)).statusCode).toBe(401);
+    expect((await read(1000001, "wrong-token-0123456789abcdef")).statusCode).toBe(401);
+    expect((await read(1000009, consoleToken)).json()).toEqual([]);
+
+    const sessions = (await read(1000001, consoleToken)).json();
+    expect(sessions).toHaveLength(2);
+    // Newest first: the reconnect, then the hour-long connection with its tag.
+    const [latest, earlier] = sessions;
+    expect(new Date(latest.logon_at).getTime()).toBeGreaterThan(new Date(earlier.logon_at).getTime());
+    expect(earlier).toMatchObject({
+      callsign: "XX-GRP_CTR", division: "VATPAC", facility_type: "ENR", rating: 5, plugin: true, tags_controlled: 1, peak_tags: 2,
+      handoffs_out: 1, handoffs_in: 0,
+      busiest_hour: { tags: 1 }, events: [{ id: 77, name: "Overlapping Night", tags: 1 }]
+    });
+    expect(earlier.events[0].slug).toMatch(/overlapping-night$/);
+    await db.query("DELETE FROM flight_data_records WHERE server='live'");
+  });
+
   it("limits how fast one address may call", async () => {
     const limited = await (await import("./app.js")).buildApp();
     try {

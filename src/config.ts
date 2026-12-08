@@ -95,7 +95,14 @@ const schema = z.object({
   RECORD_INTERVAL_SECONDS: z.coerce.number().int().min(5).max(300).default(15),
   // Minutes recorded before an event's start and after its end.
   RECORD_LEAD_MINUTES: z.coerce.number().min(0).default(15),
-  RECORD_TRAIL_MINUTES: z.coerce.number().min(0).default(30)
+  RECORD_TRAIL_MINUTES: z.coerce.number().min(0).default(30),
+  // Whether controller connections are recorded for the website's /my-stats (sessions.ts), and how
+  // often. "false" or "0" turns it off; what has been recorded is still served.
+  RECORD_SESSIONS: z.string().default("true").transform(value => !/^(false|0|no|off)$/i.test(value.trim())),
+  SESSION_INTERVAL_SECONDS: z.coerce.number().int().min(5).max(120).default(15),
+  // The website's server sends it to read one controller's sessions (GET /api/v1/controller-sessions).
+  // CONSOLE_TOKEN is accepted too; with neither set the route answers 404.
+  SESSIONS_TOKEN: z.string().trim().min(24).optional()
 });
 
 export const config = schema.parse(process.env);

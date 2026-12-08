@@ -18,6 +18,7 @@ import { adminMessageRoutes, protectedMessageRoutes } from "./routes/messages.js
 import { pluginRoutes } from "./routes/plugin.js";
 import { recordRoutes } from "./routes/records.js";
 import { serverRoutes } from "./routes/servers.js";
+import { sessionRoutes } from "./routes/sessions.js";
 import { sectorRoutes } from "./routes/sectors.js";
 
 // When each plugin client's presence was last written - see the heartbeat hook below.
@@ -90,6 +91,8 @@ export async function buildApp() {
     // Token-gated (CONSOLE_TOKEN), not plugin-authenticated: called by the website's server for the
     // /console, which has no controller identity.
     await adminMessageRoutes(publicApi);
+    // Token-gated (SESSIONS_TOKEN or CONSOLE_TOKEN): the website's /my-stats, for the signed-in CID.
+    await sessionRoutes(publicApi);
   }, { prefix: "/api/v1" });
   await app.register(async pluginApi => {
     pluginApi.addHook("preHandler", pluginAuth);

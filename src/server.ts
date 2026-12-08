@@ -6,6 +6,7 @@ import { announceRestart, closeAllClients, startEventListener, stopEventListener
 import { startLiveStats } from "./live-stats.js";
 import { runMaintenance } from "./maintenance.js";
 import { startRecorder } from "./records.js";
+import { startSessionRecorder } from "./sessions.js";
 
 const app = await buildApp();
 // Never rejects, and retries for as long as the process lives (see events.ts): a database that is
@@ -22,6 +23,8 @@ discord.start();
 const liveStatsTimer = startLiveStats(app.log);
 // Records the live network during the division's events, for the website's /records.
 const stopRecorder = startRecorder(app.log);
+// Records every controller connection on the live network, for the website's /my-stats.
+const stopSessionRecorder = startSessionRecorder(app.log);
 
 let shuttingDown = false;
 const shutdown = async () => {
@@ -33,6 +36,7 @@ const shutdown = async () => {
   clearInterval(maintenanceTimer);
   if (liveStatsTimer) clearInterval(liveStatsTimer);
   stopRecorder();
+  stopSessionRecorder();
   // Plugins are told first, so they hold back connection errors while this process is down
   // (announceRestart). Then the open event streams are closed: app.close() waits for in-flight
   // responses, and those never end on their own.

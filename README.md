@@ -146,6 +146,9 @@ an invalid value stops the process rather than being guessed at.
 | `EVENTS_SYNC_MINUTES` | `10` | How often the event list is read from my.vatsim.net |
 | `RECORD_INTERVAL_SECONDS` | `15` | Time between recorded frames |
 | `RECORD_LEAD_MINUTES` / `RECORD_TRAIL_MINUTES` | `15` / `30` | Minutes recorded before an event starts and after it ends |
+| `RECORD_SESSIONS` | `true` | Whether every controller connection on the live network is recorded for the website's /my-stats (`false` or `0` turns it off) |
+| `SESSION_INTERVAL_SECONDS` | `15` | How often connections are brought up to date from the VATSIM feed |
+| `SESSIONS_TOKEN` | unset | Reads `GET /controller-sessions` (24+ characters, as a bearer token). `CONSOLE_TOKEN` reads it too; with neither set the route is off |
 
 ## API reference
 
@@ -209,6 +212,7 @@ answers `401`.
 | `GET /afv/transceivers` | VATSIM's AFV transceiver feed, cached |
 | `GET /client-logs` | Forwarded plugin logs for diagnostics. `CLIENT_LOGS_TOKEN` or `CONSOLE_TOKEN` required when either is set |
 | `GET /admin/messages` · `POST /admin/messages` · `POST /admin/messages/:id/withdraw` | Console messages: list with receipts and replies, send, withdraw. `CONSOLE_TOKEN` required; called by the website's server, never a browser |
+| `GET /controller-sessions?cid=` | One controller's connections, newest first: callsign, division, rating, plugin, sectors, tags controlled, peak tags, busiest hour and the events each overlapped. `SESSIONS_TOKEN` or `CONSOLE_TOKEN` required; called by the website's server for the signed-in CID, never a browser |
 | `GET /health` (not under `/api/v1`) | Liveness and database connectivity |
 
 ### Event recordings
