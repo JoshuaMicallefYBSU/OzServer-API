@@ -1307,6 +1307,16 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
       busiest_hour: { tags: 1 }, events: [{ id: 77, name: "Overlapping Night", tags: 1 }]
     });
     expect(earlier.events[0].slug).toMatch(/overlapping-night$/);
+
+    // The homepage's figures: by region, positions only, and nobody's CID.
+    const stats = (await app.inject({ method: "GET", url: "/api/v1/map/controller-stats", remoteAddress })).json();
+    expect(stats.days).toBe(30);
+    expect(stats.regions.australia.connections).toBe(3);
+    expect(stats.regions.australia.top_positions[0].callsign).toBe("XX-GRP_CTR");
+    expect(stats.regions.australia.longest).toMatchObject({ callsign: "XX-GRP_CTR" });
+    expect(stats.regions.australia.most_tags).toMatchObject({ callsign: "XX-GRP_CTR", tags: 1 });
+    expect(stats.regions["new-zealand"]).toMatchObject({ connections: 0, top_positions: [], longest: null, most_tags: null });
+    expect(JSON.stringify(stats)).not.toContain("1000001");
     await db.query("DELETE FROM flight_data_records WHERE server='live'");
   });
 

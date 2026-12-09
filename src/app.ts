@@ -18,7 +18,7 @@ import { adminMessageRoutes, protectedMessageRoutes } from "./routes/messages.js
 import { pluginRoutes } from "./routes/plugin.js";
 import { recordRoutes } from "./routes/records.js";
 import { serverRoutes } from "./routes/servers.js";
-import { sessionRoutes } from "./routes/sessions.js";
+import { publicSessionRoutes, sessionRoutes } from "./routes/sessions.js";
 import { sectorRoutes } from "./routes/sectors.js";
 
 // When each plugin client's presence was last written - see the heartbeat hook below.
@@ -93,6 +93,8 @@ export async function buildApp() {
     await adminMessageRoutes(publicApi);
     // Token-gated (SESSIONS_TOKEN or CONSOLE_TOKEN): the website's /my-stats, for the signed-in CID.
     await sessionRoutes(publicApi);
+    // The homepage's controller figures for each region: positions, never people.
+    await publicSessionRoutes(publicApi);
   }, { prefix: "/api/v1" });
   await app.register(async pluginApi => {
     pluginApi.addHook("preHandler", pluginAuth);

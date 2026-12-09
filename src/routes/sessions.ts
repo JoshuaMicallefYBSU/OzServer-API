@@ -4,7 +4,7 @@ import { tokenMatches } from "../auth.js";
 import { config } from "../config.js";
 import { pool } from "../db.js";
 import { eventSlugs } from "../records.js";
-import { facilityType } from "../sessions.js";
+import { DIVISIONS, facilityType } from "../sessions.js";
 
 // One controller's connections (sessions.ts), for the website's /my-stats. Only the website's
 // server calls it, with SESSIONS_TOKEN (or CONSOLE_TOKEN), for the CID of whoever is signed in
@@ -26,6 +26,51 @@ async function sessionsAuth(request: FastifyRequest, reply: FastifyReply): Promi
   if (!accepted.some(token => tokenMatches(presented, token))) {
     return reply.code(401).send({ message: "A valid sessions token is required." });
   }
+}
+
+// The homepage's controller figures, for each region: what its positions were worked for over the
+// last STATS_DAYS days. Positions, never people - nobody's connections are shown to anyone else
+// (/my-stats is the only place a controller's own are). Public, like /map, and cached.
+const STATS_DAYS = 30;
+const STATS_CACHE_MS = 60_000;
+let statsCache: { expires: number; value: unknown } | null = null;
+
+export async function controllerStats() {
+  const rows = (await pool.query<{ division: string; callsign: string; logon_at: Date; last_seen_at: Date;
+    tags_controlled: number; minutes_in: number }>(
+    `SELECT division, callsign, logon_at, last_seen_at, tags_controlled,
+            EXTRACT(EPOCH FROM (last_seen_at - GREATEST(logon_at, now() - make_interval(days => $1)))) / 60 AS minutes_in
+       FROM controller_sessions
+      WHERE last_seen_at >= now() - make_interval(days => $1) AND division IS NOT NULL`, [STATS_DAYS])).rows;
+
+  const regions: Record<string, unknown> = {};
+  for (const [region, division] of Object.entries(DIVISIONS)) {
+    const own = rows.filter(row => row.division === division);
+    const byPosition = new Map<string, number>();
+    for (const row of own) byPosition.set(row.callsign, (byPosition.get(row.callsign) ?? 0) + Number(row.minutes_in));
+    const minutes = (row: typeof own[number]) => Math.round((row.last_seen_at.getTime() - row.logon_at.getTime()) / 60_000);
+    const longest = own.reduce<typeof own[number] | null>((best, row) => !best || minutes(row) > minutes(best) ? row : best, null);
+    const busiest = own.reduce<typeof own[number] | null>((best, row) =>
+      row.tags_controlled > (best?.tags_controlled ?? 0) ? row : best, null);
+    regions[region] = {
+      hours: Math.round(own.reduce((sum, row) => sum + Number(row.minutes_in), 0) / 6) / 10,
+      connections: own.length,
+      top_positions: [...byPosition].sort((a, b) => b[1] - a[1]).slice(0, 3)
+        .map(([callsign, total]) => ({ callsign, hours: Math.round(total / 6) / 10 })),
+      longest: longest && { callsign: longest.callsign, minutes: minutes(longest), logon_at: longest.logon_at },
+      most_tags: busiest && { callsign: busiest.callsign, tags: busiest.tags_controlled, logon_at: busiest.logon_at }
+    };
+  }
+  return { days: STATS_DAYS, regions };
+}
+
+export async function publicSessionRoutes(app: FastifyInstance): Promise<void> {
+  app.get("/map/controller-stats", async () => {
+    if (!statsCache || statsCache.expires <= Date.now()) {
+      statsCache = { expires: Date.now() + STATS_CACHE_MS, value: await controllerStats() };
+    }
+    return statsCache.value;
+  });
 }
 
 export async function sessionRoutes(app: FastifyInstance): Promise<void> {

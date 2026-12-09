@@ -18,7 +18,7 @@ import { vatsimData, type Controller } from "./vatsim.js";
 //   sectors  sector_ownerships for plugin users, network_controllers for the others.
 
 // The division each region's controllers belong to (regions.ts).
-const DIVISIONS: Record<string, string> = { australia: "VATPAC", "new-zealand": "VATNZ", mexico: "VATMEX" };
+export const DIVISIONS: Record<string, string> = { australia: "VATPAC", "new-zealand": "VATNZ", mexico: "VATMEX" };
 
 // A tag must be held this long to count as controlled.
 export const HELD_SECONDS = 60;
