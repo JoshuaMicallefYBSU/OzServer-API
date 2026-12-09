@@ -19,6 +19,7 @@ import { pluginRoutes } from "./routes/plugin.js";
 import { recordRoutes } from "./routes/records.js";
 import { serverRoutes } from "./routes/servers.js";
 import { publicSessionRoutes, sessionRoutes } from "./routes/sessions.js";
+import { adminDivisionRoutes, publicDivisionRoutes } from "./routes/divisions.js";
 import { sectorRoutes } from "./routes/sectors.js";
 
 // When each plugin client's presence was last written - see the heartbeat hook below.
@@ -80,6 +81,9 @@ export async function buildApp() {
       return reply.code(503).send({ status: "unhealthy", database: "unavailable" });
     }
   });
+  // Each division's public stats at api.ozserver.org/stats/{code} - the root, not /api/v1: the
+  // address divisions are given.
+  await publicDivisionRoutes(app);
   await app.register(async publicApi => {
     await publicAtisRoutes(publicApi);
     await mapRoutes(publicApi);
@@ -95,6 +99,8 @@ export async function buildApp() {
     await sessionRoutes(publicApi);
     // The homepage's controller figures for each region: positions, never people.
     await publicSessionRoutes(publicApi);
+    // Token-gated (CONSOLE_TOKEN): the console's Divisions section, which sets each one's code.
+    await adminDivisionRoutes(publicApi);
   }, { prefix: "/api/v1" });
   await app.register(async pluginApi => {
     pluginApi.addHook("preHandler", pluginAuth);

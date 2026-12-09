@@ -152,7 +152,7 @@ an invalid value stops the process rather than being guessed at.
 
 ## API reference
 
-All routes are under `/api/v1`. Responses are JSON; validation failures answer `422` with the
+All routes are under `/api/v1`, except `/health` and the division stats under `/stats` (below). Responses are JSON; validation failures answer `422` with the
 offending fields, and an address over the rate limit answers `429` with `Retry-After`.
 
 `server` is one of `live`, `sb1` or `sb2` (`GET /servers` lists them with labels).
@@ -213,6 +213,8 @@ answers `401`.
 | `GET /client-logs` | Forwarded plugin logs for diagnostics. `CLIENT_LOGS_TOKEN` or `CONSOLE_TOKEN` required when either is set |
 | `GET /admin/messages` · `POST /admin/messages` · `POST /admin/messages/:id/withdraw` | Console messages: list with receipts and replies, send, withdraw. `CONSOLE_TOKEN` required; called by the website's server, never a browser |
 | `GET /controller-sessions?cid=` | One controller's connections, newest first: callsign, division, rating, plugin, sectors, tags controlled, peak tags, busiest hour and the events each overlapped. `SESSIONS_TOKEN` or `CONSOLE_TOKEN` required; called by the website's server for the signed-in CID, never a browser |
+| `GET /admin/divisions` · `PUT /admin/divisions/:region` | Each division and the code its public stats are under; changes a code (`{"code":"PAC"}`, 2-10 letters or digits, unique). `CONSOLE_TOKEN` required; called by the website's /console (Divisions) |
+| `POST /admin/divisions/:region/tokens` · `DELETE /admin/divisions/:region/tokens/:id` | Makes a division key (`{"label":"..."}`; the answer is the only time the key is sent) or revokes one. Listed, by label and first characters, with `GET /admin/divisions`. `CONSOLE_TOKEN` required |
 | `GET /health` (not under `/api/v1`) | Liveness and database connectivity |
 
 ### Event recordings
@@ -224,6 +226,28 @@ else is stored once each time it changes. Recordings are kept until deleted by h
 
 The public endpoints leave out what a review has no use for: sector requests, ATIS, Arrival Lists, remarks, equipment, voice flags, and
 controllers' CIDs and real names. They are still in the database.
+
+### Division stats
+
+Each VATSIM division OzServer covers has a short code, set in the website's /console (Divisions): `PAC` (VATPAC, Australia), `NZ` (VATNZ, New Zealand) and `MEX` (VATMEX, Mexico) to begin with ([`src/routes/divisions.ts`](src/routes/divisions.ts)). Served at the root, public, and positions and counts only, never people.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /stats` | Every division: code, name, region and where its stats are |
+| `GET /stats/{code}` | One division (any case): its controller figures for the last 30 days - hours, connections, controllers, hours by position type, the most-worked positions, the longest connection and the most tags in one. `404` for a code no division has |
+| `GET /stats/{code}/callsign/{callsign}` | One position (`/stats/PAC/callsign/ml-gun_ctr`): its figures and its connections, newest first (up to 200) |
+| `GET /stats/{code}/facility/{types}` | Positions by callsign suffix, up to 10 (`/stats/PAC/facility/ctr,fss`): their figures |
+| `GET /stats/{code}/cid/{cid}` | One controller: their figures and connections. **Needs a key of that division's** as a bearer token |
+| `GET /stats/{code}/all-controllers` | The division's figures and every controller's (`all_controllers`, most hours first). **Needs a key of that division's** |
+
+The four take `?days=` (1-3660, 30 by default) or `?from=` and `?to=` (ISO 8601). Figures are hours
+(inside the period), connections, controllers, tags controlled, handoffs, hours with the plugin,
+hours by type (ADC, TCU, ENR), each position's hours, and the longest connection, most tags and
+highest peak. Answers are kept for a minute.
+
+Keys are made and revoked in the website's /console (Divisions), by someone holding the
+`edit division info` attribute in OzSystems. Only a hash is stored; the key itself is shown once.
+A key opens its own division's figures and no other's (`401` otherwise).
 
 ### Events
 

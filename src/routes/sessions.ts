@@ -33,7 +33,7 @@ async function sessionsAuth(request: FastifyRequest, reply: FastifyReply): Promi
 // (/my-stats is the only place a controller's own are). Public, like /map, and cached.
 const STATS_DAYS = 30;
 const STATS_CACHE_MS = 60_000;
-let statsCache: { expires: number; value: unknown } | null = null;
+let statsCache: { expires: number; value: Awaited<ReturnType<typeof controllerStats>> } | null = null;
 
 export async function controllerStats() {
   const rows = (await pool.query<{ division: string; cid: number; callsign: string; logon_at: Date; last_seen_at: Date;
@@ -75,13 +75,16 @@ export async function controllerStats() {
   return { days: STATS_DAYS, regions };
 }
 
+// controllerStats, kept for STATS_CACHE_MS: the homepage and /stats/{code} both read it.
+export async function cachedControllerStats(): Promise<Awaited<ReturnType<typeof controllerStats>>> {
+  if (!statsCache || statsCache.expires <= Date.now()) {
+    statsCache = { expires: Date.now() + STATS_CACHE_MS, value: await controllerStats() };
+  }
+  return statsCache.value;
+}
+
 export async function publicSessionRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/map/controller-stats", async () => {
-    if (!statsCache || statsCache.expires <= Date.now()) {
-      statsCache = { expires: Date.now() + STATS_CACHE_MS, value: await controllerStats() };
-    }
-    return statsCache.value;
-  });
+  app.get("/map/controller-stats", () => cachedControllerStats());
 }
 
 export async function sessionRoutes(app: FastifyInstance): Promise<void> {

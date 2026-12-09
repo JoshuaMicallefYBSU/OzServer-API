@@ -1325,6 +1325,78 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     await db.query("DELETE FROM flight_data_records WHERE server='live'");
   });
 
+  it("serves each division's stats under the code the console gives it", async () => {
+    const call = (method: "GET" | "PUT" | "POST" | "DELETE", url: string, payload?: unknown, token?: string) => app.inject({
+      method, url, remoteAddress, payload: payload as Record<string, unknown> | undefined,
+      headers: token ? { authorization: `Bearer ${token}` } : {}
+    });
+
+    expect((await call("GET", "/stats")).json().map((d: { code: string }) => d.code).sort()).toEqual(["MEX", "NZ", "PAC"]);
+    const pac = await call("GET", "/stats/pac");
+    expect(pac.statusCode).toBe(200);
+    expect(pac.json().division).toMatchObject({ code: "PAC", name: "VATPAC", region: "australia", url: "/stats/PAC" });
+    expect(pac.json().controllers.days).toBe(30);
+    expect((await call("GET", "/stats/XX")).statusCode).toBe(404);
+
+    // The connections the session test left: XX-GRP_CTR twice (CID 1000001), XX-INA_CTR once (1000004).
+    const position = (await call("GET", "/stats/PAC/callsign/xx-grp_ctr")).json();
+    expect(position).toMatchObject({ filter: { kind: "callsign", callsign: "XX-GRP_CTR" }, connections: 2, controllers: 1 });
+    expect(position.sessions).toHaveLength(2);
+    const enroute = (await call("GET", "/stats/pac/facility/ctr,fss")).json();
+    expect(enroute).toMatchObject({ connections: 3, controllers: 2, types: { ADC: 0, TCU: 0 } });
+    expect(enroute.sessions).toBeUndefined();
+    expect((await call("GET", "/stats/PAC/facility/twr")).json().connections).toBe(0);
+    // A controller's own figures, or everyone's, need one of the division's keys.
+    expect((await call("GET", "/stats/PAC/cid/1000004")).statusCode).toBe(401);
+    expect((await call("GET", "/stats/PAC/all-controllers")).statusCode).toBe(401);
+    expect((await call("POST", "/api/v1/admin/divisions/australia/tokens", { label: "VATPAC Ops" })).statusCode).toBe(401);
+    expect((await call("POST", "/api/v1/admin/divisions/australia/tokens", { label: "" }, consoleToken)).statusCode).toBe(400);
+    const made = await call("POST", "/api/v1/admin/divisions/australia/tokens", { label: "VATPAC Ops" }, consoleToken);
+    expect(made.statusCode).toBe(201);
+    const key = made.json().token as string;
+    expect(key).toMatch(/^ozs_pac_[0-9a-f]{48}$/);
+    expect(made.json().prefix).toBe(key.slice(0, 12));
+    // Listed by label and prefix, never the key.
+    const listed = (await call("GET", "/api/v1/admin/divisions", undefined, consoleToken)).json()
+      .find((d: { region: string }) => d.region === "australia");
+    expect(listed.tokens).toEqual([expect.objectContaining({ label: "VATPAC Ops", prefix: key.slice(0, 12), last_used_at: null })]);
+    expect(JSON.stringify(listed)).not.toContain(key);
+    // Its own division only.
+    expect((await call("GET", "/stats/NZ/cid/1000004", undefined, key)).statusCode).toBe(401);
+
+    const controller = (await call("GET", "/stats/PAC/cid/1000004", undefined, key)).json();
+    expect(controller).toMatchObject({ connections: 1, positions: [{ callsign: "XX-INA_CTR" }] });
+    expect(controller.sessions[0]).toMatchObject({ cid: 1000004, callsign: "XX-INA_CTR" });
+    const everyone = (await call("GET", "/stats/PAC/all-controllers?days=7", undefined, key)).json();
+    expect(everyone.all_controllers.map((c: { cid: number }) => c.cid).sort()).toEqual([1000001, 1000004]);
+    // Another division's figures leave these out; a period before they connected has none.
+    expect((await call("GET", "/stats/NZ/cid/1000001", undefined, consoleToken)).json().connections).toBe(0);
+    expect((await call("GET", "/stats/PAC/cid/1000001?from=2020-01-01&to=2020-02-01", undefined, key)).json().connections).toBe(0);
+    for (const bad of ["/stats/PAC/cid/abc", "/stats/PAC/all-controllers?days=0", "/stats/PAC/facility/c!r",
+      "/stats/PAC/all-controllers?from=2026-02-01&to=2026-01-01"]) {
+      expect((await call("GET", bad, undefined, key)).statusCode, bad).toBe(400);
+    }
+    expect((await call("GET", "/stats/XX/all-controllers", undefined, key)).statusCode).toBe(404);
+    expect((await db.query("SELECT last_used_at FROM division_tokens WHERE label='VATPAC Ops'")).rows[0].last_used_at).not.toBeNull();
+
+    // Revoked: it stops working at once.
+    expect((await call("DELETE", `/api/v1/admin/divisions/australia/tokens/${made.json().id}`, undefined, consoleToken)).json())
+      .toEqual({ revoked: true });
+    expect((await call("GET", "/stats/PAC/cid/1000004?days=2", undefined, key)).statusCode).toBe(401);
+    expect((await call("DELETE", `/api/v1/admin/divisions/australia/tokens/${made.json().id}`, undefined, consoleToken)).statusCode).toBe(404);
+
+    // Changed from the console, with its token only.
+    expect((await call("PUT", "/api/v1/admin/divisions/australia", { code: "AUS" })).statusCode).toBe(401);
+    expect((await call("PUT", "/api/v1/admin/divisions/australia", { code: "a!" }, consoleToken)).statusCode).toBe(400);
+    expect((await call("PUT", "/api/v1/admin/divisions/australia", { code: "nz" }, consoleToken)).statusCode).toBe(409);
+    expect((await call("PUT", "/api/v1/admin/divisions/atlantis", { code: "ATL" }, consoleToken)).statusCode).toBe(404);
+    const renamed = await call("PUT", "/api/v1/admin/divisions/australia", { code: "aus" }, consoleToken);
+    expect(renamed.json()).toMatchObject({ code: "AUS", url: "/stats/AUS" });
+    expect((await call("GET", "/stats/AUS")).statusCode).toBe(200);
+    expect((await call("GET", "/stats/PAC")).statusCode).toBe(404);
+    expect((await call("GET", "/api/v1/admin/divisions", undefined, consoleToken)).json()).toHaveLength(3);
+    await call("PUT", "/api/v1/admin/divisions/australia", { code: "PAC" }, consoleToken);
+  });
   it("limits how fast one address may call", async () => {
     const limited = await (await import("./app.js")).buildApp();
     try {
