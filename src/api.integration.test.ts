@@ -1312,13 +1312,11 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     const stats = (await app.inject({ method: "GET", url: "/api/v1/map/controller-stats", remoteAddress })).json();
     expect(stats.days).toBe(30);
     expect(stats.regions.australia.connections).toBe(3);
-    // One tag. XX-GRP_CTR has the plugin and XX-INA_CTR has not, each connected about an hour.
-    expect(stats.regions.australia.tags).toBe(1);
-    // Three connections by two controllers.
+    // Three connections by two controllers, all enroute (_CTR).
     expect(stats.regions.australia.controllers).toBe(2);
-    expect(stats.regions.australia.plugin_percent).toBeGreaterThan(40);
-    expect(stats.regions.australia.plugin_percent).toBeLessThan(60);
-    expect(stats.regions["new-zealand"].plugin_percent).toBeNull();
+    expect(stats.regions.australia.types).toMatchObject({ ADC: 0, TCU: 0 });
+    expect(stats.regions.australia.types.ENR).toBe(stats.regions.australia.hours);
+    expect(stats.regions["new-zealand"].types).toEqual({ ADC: 0, TCU: 0, ENR: 0 });
     expect(stats.regions.australia.top_positions[0].callsign).toBe("XX-GRP_CTR");
     expect(stats.regions.australia.longest).toMatchObject({ callsign: "XX-GRP_CTR" });
     expect(stats.regions.australia.most_tags).toMatchObject({ callsign: "XX-GRP_CTR", tags: 1 });

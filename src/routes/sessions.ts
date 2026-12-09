@@ -37,8 +37,8 @@ let statsCache: { expires: number; value: unknown } | null = null;
 
 export async function controllerStats() {
   const rows = (await pool.query<{ division: string; cid: number; callsign: string; logon_at: Date; last_seen_at: Date;
-    tags_controlled: number; plugin: boolean; minutes_in: number }>(
-    `SELECT division, cid, callsign, logon_at, last_seen_at, tags_controlled, plugin,
+    tags_controlled: number; minutes_in: number }>(
+    `SELECT division, cid, callsign, logon_at, last_seen_at, tags_controlled,
             EXTRACT(EPOCH FROM (last_seen_at - GREATEST(logon_at, now() - make_interval(days => $1)))) / 60 AS minutes_in
        FROM controller_sessions
       WHERE last_seen_at >= now() - make_interval(days => $1) AND division IS NOT NULL`, [STATS_DAYS])).rows;
@@ -53,15 +53,19 @@ export async function controllerStats() {
     const busiest = own.reduce<typeof own[number] | null>((best, row) =>
       row.tags_controlled > (best?.tags_controlled ?? 0) ? row : best, null);
     const total = own.reduce((sum, row) => sum + Number(row.minutes_in), 0);
-    const withPlugin = own.filter(row => row.plugin).reduce((sum, row) => sum + Number(row.minutes_in), 0);
+    // Hours by kind of position: aerodrome (DEL, GND, TWR), terminal (APP, DEP) and enroute (CTR,
+    // FSS, and FMP with it).
+    const byType: Record<string, number> = { ADC: 0, TCU: 0, ENR: 0 };
+    for (const row of own) {
+      const type = { "DEL/GND/TWR": "ADC", "APP/DEP": "TCU", ENR: "ENR", FMP: "ENR" }[facilityType(row.callsign)];
+      if (type) byType[type] = (byType[type] ?? 0) + Number(row.minutes_in);
+    }
     regions[region] = {
       hours: Math.round(total / 6) / 10,
       connections: own.length,
       // How many people those connections were: a count, never who.
       controllers: new Set(own.map(row => row.cid)).size,
-      // Every tag controlled, and the share of the hours worked with the plugin (0-100, or null with no hours).
-      tags: own.reduce((sum, row) => sum + row.tags_controlled, 0),
-      plugin_percent: total > 0 ? Math.round(withPlugin / total * 100) : null,
+      types: Object.fromEntries(Object.entries(byType).map(([type, minutes]) => [type, Math.round(minutes / 6) / 10])),
       top_positions: [...byPosition].sort((a, b) => b[1] - a[1]).slice(0, 3)
         .map(([callsign, total]) => ({ callsign, hours: Math.round(total / 6) / 10 })),
       longest: longest && { callsign: longest.callsign, minutes: minutes(longest), logon_at: longest.logon_at },
