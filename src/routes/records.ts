@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { pool } from "../db.js";
 import { AIRCRAFT_COLUMNS, eventSlugs, WINDOW_FROM, WINDOW_TO, windowParameters } from "../records.js";
+import { eventRegions } from "../regions.js";
 
 // The website's /records: the division's events and the frames recorded over each (records.ts).
 // Public, like /map.
@@ -46,7 +47,7 @@ export async function findEvent(value: string) {
   const id = byId ? Number(value) : [...slugs].find(([, slug]) => slug === value)?.[0];
   if (id === undefined) return undefined;
   const event = (await pool.query(`${EVENT_SELECT} WHERE id=$3`, [...windowParameters(), id])).rows[0];
-  return event && { ...event, slug: slugs.get(id) };
+  return event && { ...event, slug: slugs.get(id), regions: eventRegions(event.organisers) };
 }
 
 export async function recordRoutes(app: FastifyInstance): Promise<void> {
@@ -59,7 +60,8 @@ export async function recordRoutes(app: FastifyInstance): Promise<void> {
                               FROM record_frames WHERE at BETWEEN e.window_from AND e.window_to) f ON true
         ORDER BY e.start_time DESC`, windowParameters())).rows;
     const slugs = eventSlugs((await pool.query("SELECT id,name,start_time FROM record_events")).rows);
-    return rows.map(row => ({ ...row, slug: slugs.get(row.id), status: status(row, row.frame_count) }));
+    // regions: those of the divisions that organised it (regions.ts), for the list's filter.
+    return rows.map(row => ({ ...row, slug: slugs.get(row.id), regions: eventRegions(row.organisers), status: status(row, row.frame_count) }));
   });
 
   // frames: the time of each, in epoch seconds, oldest first.

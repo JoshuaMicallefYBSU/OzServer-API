@@ -249,10 +249,21 @@ export async function recordFrame(): Promise<void> {
 // Reads the division's events from VATSIM and brings record_events up to date with them. An event
 // not yet begun that VATSIM no longer lists has been cancelled and goes; one that has begun stays,
 // whatever VATSIM says, since it may have been recorded. A failed fetch changes nothing.
+// Each division in EVENTS_DIVISIONS is read in turn; the count is of all their events, or null if
+// any could not be read (those that were are still brought up to date).
 export async function syncEvents(): Promise<number | null> {
+  let total: number | null = 0;
+  for (const division of config.EVENTS_DIVISIONS) {
+    const count = await syncDivision(division);
+    total = count === null || total === null ? null : total + count;
+  }
+  return total;
+}
+
+async function syncDivision(division: string): Promise<number | null> {
   let body: unknown;
   try {
-    const response = await fetch(EVENTS_URL(config.EVENTS_DIVISION), {
+    const response = await fetch(EVENTS_URL(division), {
       headers: { Accept: "application/json" }, signal: AbortSignal.timeout(15_000)
     });
     if (!response.ok) return null;
@@ -260,7 +271,7 @@ export async function syncEvents(): Promise<number | null> {
   } catch {
     return null;
   }
-  const events = parseVatsimEvents(body, config.EVENTS_DIVISION);
+  const events = parseVatsimEvents(body, division);
   for (const event of events) {
     await pool.query(
       `INSERT INTO record_events (id,name,link,banner,short_description,start_time,end_time,airports,organisers,listed_at)
@@ -272,9 +283,14 @@ export async function syncEvents(): Promise<number | null> {
         event.airports, JSON.stringify(event.organisers)]);
   }
   // Not on an answer with no events in it at all, which is as likely to be a fault as every
-  // upcoming event having been cancelled.
+  // upcoming event having been cancelled. Only this division's: another's are on its own list.
   if (events.length) {
-    await pool.query("DELETE FROM record_events WHERE start_time > now() AND NOT (id = ANY($1))", [events.map(e => e.id)]);
+    await pool.query(
+      `DELETE FROM record_events WHERE start_time > now() AND NOT (id = ANY($1))
+         AND (EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(organisers)='array' THEN organisers ELSE '[]'::jsonb END) o
+                      WHERE upper(o->>'division') = $2)
+              OR organisers = '[]'::jsonb)`,
+      [events.map(e => e.id), division.toUpperCase()]);
   }
   return events.length;
 }

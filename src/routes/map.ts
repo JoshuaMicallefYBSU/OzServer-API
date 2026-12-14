@@ -140,7 +140,7 @@ function mapAtis(row: AtisMapRow, type: string, frequency: string | null, time: 
 type SectorRegions = { sectors: Record<string, string>; callsigns: Record<string, string>; prefixes: Record<string, string> };
 let sectorRegionsCache: { expires: number; value: SectorRegions | null } = { expires: 0, value: null };
 
-async function sectorRegions(): Promise<SectorRegions> {
+export async function sectorRegions(): Promise<SectorRegions> {
   if (sectorRegionsCache.value && sectorRegionsCache.expires > Date.now()) return sectorRegionsCache.value;
   const rows = (await pool.query<{ name: string; callsign: string | null; region: string }>(
     "SELECT name,callsign,region FROM sectors ORDER BY name")).rows;

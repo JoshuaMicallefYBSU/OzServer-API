@@ -142,7 +142,7 @@ an invalid value stops the process rather than being guessed at.
 | `DISCORD_LIVE_MESSAGE_IDS` | unset | Messages already in that channel to edit instead of posting new ones, as `controllers=<id>,fir_tags=<id>`. Only read until the ids are recorded in the database |
 | `LIVE_STATS_INTERVAL_SECONDS` | `60` | How often the live stats are refreshed (30 at least) |
 | `RECORD_EVENTS` | `true` | Whether the live network is recorded during the division's events - see [Event recordings](#event-recordings) |
-| `EVENTS_DIVISION` | `PAC` | VATSIM division whose events are recorded |
+| `EVENTS_DIVISIONS` | `PAC,NZ,MCO` | VATSIM divisions whose events are recorded, comma separated (Australia, New Zealand, Mexico) |
 | `EVENTS_SYNC_MINUTES` | `10` | How often the event list is read from my.vatsim.net |
 | `RECORD_INTERVAL_SECONDS` | `15` | Time between recorded frames |
 | `RECORD_LEAD_MINUTES` / `RECORD_TRAIL_MINUTES` | `15` / `30` | Minutes recorded before an event starts and after it ends |

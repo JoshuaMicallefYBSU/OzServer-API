@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { pool } from "../db.js";
 import { consoleAuth } from "./divisions.js";
+import { sectorRegions } from "./map.js";
 import { findEvent } from "./records.js";
 
 // Every controller who was connected during an event, with each of their connections: for the
@@ -14,7 +15,8 @@ import { findEvent } from "./records.js";
 //   - controller_sessions (sessions.ts), every live connection on a dataset callsign or by a plugin
 //     user since 8 Dec 2026, which knows when each began and ended to the feed's 15 s as well.
 // Names are VATSIM's, from controller_names, for anyone connected since those were kept; anyone
-// else is their CID.
+// else is their CID. Each connection has the region (regions.ts) of its position, as the recording
+// had it or else as the dataset's callsigns and their prefixes say, or null where neither knows.
 
 // Missing from the recording for no longer than this, a callsign is still the same connection: a
 // reconnect, or a frame or two the feed left them out of.
@@ -22,7 +24,7 @@ const GAP_SECONDS = 5 * 60;
 // A connection seen this recently is still going.
 const ONLINE_SECONDS = 60;
 
-type Span = { callsign: string; from: Date; to: Date };
+type Span = { callsign: string; region: string | null; from: Date; to: Date };
 
 export async function adminEventControllerRoutes(app: FastifyInstance): Promise<void> {
   await app.register(async admin => {
@@ -38,25 +40,30 @@ export async function adminEventControllerRoutes(app: FastifyInstance): Promise<
       const [recorded, sessions] = await Promise.all([
         // Gaps and islands: a callsign's frames, numbered into runs wherever GAP_SECONDS pass
         // between two of them.
-        pool.query<{ cid: number; callsign: string; from_at: Date; to_at: Date }>(
+        pool.query<{ cid: number; callsign: string; region: string | null; from_at: Date; to_at: Date }>(
           `WITH seen AS (
-             SELECT DISTINCT (c->>'cid')::int AS cid, c->>'callsign' AS callsign, f.at
+             SELECT DISTINCT (c->>'cid')::int AS cid, c->>'callsign' AS callsign, c->>'region' AS region, f.at
                FROM record_frames f
                JOIN record_blobs b ON b.id = f.controllers
                CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.data) = 'array' THEN b.data ELSE '[]'::jsonb END) c
               WHERE f.at BETWEEN $1 AND $2 AND c->>'cid' ~ '^[0-9]{1,9}$' AND coalesce(c->>'callsign', '') <> ''),
            marked AS (
-             SELECT cid, callsign, at,
+             SELECT cid, callsign, region, at,
                     CASE WHEN at - lag(at) OVER (PARTITION BY cid, callsign ORDER BY at) > make_interval(secs => $3) THEN 1 ELSE 0 END AS starts
                FROM seen),
            runs AS (
-             SELECT cid, callsign, at, sum(starts) OVER (PARTITION BY cid, callsign ORDER BY at) AS run FROM marked)
-           SELECT cid, callsign, min(at) AS from_at, max(at) AS to_at FROM runs GROUP BY cid, callsign, run`,
+             SELECT cid, callsign, region, at, sum(starts) OVER (PARTITION BY cid, callsign ORDER BY at) AS run FROM marked)
+           SELECT cid, callsign, max(region) AS region, min(at) AS from_at, max(at) AS to_at FROM runs GROUP BY cid, callsign, run`,
           [from, to, GAP_SECONDS]),
-        pool.query<{ cid: number; callsign: string; from_at: Date; to_at: Date }>(
+        pool.query<{ cid: number; callsign: string; region?: string | null; from_at: Date; to_at: Date }>(
           `SELECT cid, callsign, greatest(logon_at, $1) AS from_at, least(last_seen_at, $2) AS to_at
              FROM controller_sessions WHERE logon_at < $2 AND last_seen_at > $1`, [from, to])
       ]);
+      const regions = await sectorRegions();
+      const regionOf = (callsign: string) => {
+        const upper = callsign.toUpperCase();
+        return regions.callsigns[upper] ?? regions.prefixes[upper.split(/[-_]/)[0]!] ?? null;
+      };
 
       // Per CID, every span from either source, then those of one callsign that overlap or nearly
       // meet made one.
@@ -64,7 +71,7 @@ export async function adminEventControllerRoutes(app: FastifyInstance): Promise<
       for (const row of [...recorded.rows, ...sessions.rows]) {
         const list = spans.get(row.cid) ?? [];
         spans.set(row.cid, list);
-        list.push({ callsign: row.callsign, from: row.from_at, to: row.to_at });
+        list.push({ callsign: row.callsign, region: row.region || regionOf(row.callsign), from: row.from_at, to: row.to_at });
       }
       const names = spans.size === 0 ? new Map<number, string>() : new Map((await pool.query<{ cid: number; name: string }>(
         "SELECT cid, name FROM controller_names WHERE cid = ANY($1::int[])", [[...spans.keys()]])).rows.map(row => [row.cid, row.name]));
@@ -72,7 +79,7 @@ export async function adminEventControllerRoutes(app: FastifyInstance): Promise<
       const now = Date.now();
       const controllers = [...spans].map(([cid, list]) => {
         const connections = merge(list).map(span => ({
-          callsign: span.callsign, from: span.from, to: span.to,
+          callsign: span.callsign, region: span.region, from: span.from, to: span.to,
           online: span.to.getTime() >= now - ONLINE_SECONDS * 1000
         }));
         const minutes = connections.reduce((total, c) => total + Math.round((c.to.getTime() - c.from.getTime()) / 60_000), 0);
@@ -97,6 +104,7 @@ function merge(spans: Span[]): Span[] {
     const last = merged.at(-1);
     if (last && last.callsign === span.callsign && span.from.getTime() - last.to.getTime() <= GAP_SECONDS * 1000) {
       if (span.to > last.to) last.to = span.to;
+      last.region ??= span.region;
     } else {
       merged.push({ ...span });
     }

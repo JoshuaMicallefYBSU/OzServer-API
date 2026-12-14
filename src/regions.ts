@@ -15,3 +15,15 @@ export const REGIONS = [
 ] as const;
 
 export type Region = typeof REGIONS[number]["value"];
+
+// The VATSIM division (my.vatsim.net's organisers[].division) whose events are each region's: what
+// records.ts reads events for, and how an event is placed in a region. VATSIM's own codes, not the
+// stats codes the console sets (routes/divisions.ts).
+export const EVENT_DIVISIONS: Record<Region, string> = { australia: "PAC", mexico: "MCO", "new-zealand": "NZ" };
+
+// The regions of an event, from the divisions that organised it.
+export function eventRegions(organisers: unknown): Region[] {
+  const divisions = new Set((Array.isArray(organisers) ? organisers : [])
+    .map(o => String((o as { division?: unknown })?.division ?? "").toUpperCase()));
+  return REGIONS.map(region => region.value).filter(region => divisions.has(EVENT_DIVISIONS[region]));
+}

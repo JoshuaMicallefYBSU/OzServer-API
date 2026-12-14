@@ -89,8 +89,10 @@ const schema = z.object({
   // Whether the live network is recorded during the division's events (records.ts). "false" or "0"
   // turns it off; what has been recorded is still served.
   RECORD_EVENTS: z.string().default("true").transform(value => !/^(false|0|no|off)$/i.test(value.trim())),
-  // The VATSIM division whose events (my.vatsim.net) are recorded.
-  EVENTS_DIVISION: z.string().trim().regex(/^\w{2,8}$/).default("PAC"),
+  // The VATSIM divisions whose events (my.vatsim.net) are recorded, comma separated: one for each
+  // region (regions.ts EVENT_DIVISIONS) unless set.
+  EVENTS_DIVISIONS: z.string().default("PAC,NZ,MCO").transform(value => [...new Set(value.split(",").map(d => d.trim().toUpperCase()).filter(Boolean))])
+    .refine(list => list.length > 0 && list.every(d => /^\w{2,8}$/.test(d)), { message: "EVENTS_DIVISIONS: VATSIM division codes, comma separated." }),
   EVENTS_SYNC_MINUTES: z.coerce.number().min(1).max(1440).default(10),
   RECORD_INTERVAL_SECONDS: z.coerce.number().int().min(5).max(300).default(15),
   // Minutes recorded before an event's start and after its end.

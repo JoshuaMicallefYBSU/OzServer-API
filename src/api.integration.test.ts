@@ -1243,6 +1243,20 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
       answer({ data: [{ ...listed, name: "Renamed" }] });
       await syncEvents();
       expect((await db.query("SELECT name FROM record_events WHERE id=3")).rows[0].name).toBe("Renamed");
+
+      // New Zealand's and Mexico's events too, each read from its own division, and one division's
+      // list never cancelling another's events.
+      const nz = { ...listed, id: 4, name: "Christchurch Control", airports: [{ icao: "NZCH" }], organisers: [{ division: "NZ" }] };
+      const asked: string[] = [];
+      globalThis.fetch = (async (url: string) => {
+        asked.push(String(url).split("/").at(-1)!);
+        return new Response(JSON.stringify({ data: String(url).endsWith("/NZ") ? [nz] : String(url).endsWith("/PAC") ? [listed] : [] }));
+      }) as typeof fetch;
+      expect(await syncEvents()).toBe(2);
+      expect(asked).toEqual(["PAC", "NZ", "MCO"]);
+      expect(await ids()).toEqual([1, 3, 4]);
+      const list = (await app.inject({ method: "GET", url: "/api/v1/records", remoteAddress })).json() as Array<{ id: number; regions: string[] }>;
+      expect(list.map(e => [e.id, e.regions]).sort((a, b) => Number(a[0]) - Number(b[0]))).toEqual([[1, []], [3, ["australia"]], [4, ["new-zealand"]]]);
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -1459,7 +1473,7 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     // Two controllers lists, as frames record them, and frames a minute apart naming them.
     const blob = async (data: unknown) => Number((await db.query(
       "INSERT INTO record_blobs (hash,data) VALUES ($1,$2) RETURNING id", [`event-controllers-${Math.random()}`, JSON.stringify(data)])).rows[0].id);
-    const both = await blob([{ cid: 1000001, callsign: "XX-GRP_CTR" }, { cid: 1000002, callsign: "XX-SY_APP" }]);
+    const both = await blob([{ cid: 1000001, callsign: "XX-GRP_CTR", region: "australia" }, { cid: 1000002, callsign: "XX-SY_APP" }]);
     const one = await blob([{ cid: 1000002, callsign: "XX-SY_APP" }]);
     const frame = (minutesAgo: number, controllers: number) => db.query(
       "INSERT INTO record_frames (at,ops,controllers,atis,arrivals,aircraft) VALUES (date_trunc('minute',now())-($1*interval '1 minute'),$2,$2,$2,$2,'[]')",
@@ -1495,6 +1509,9 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
         "1000003: XX-INL_CTR 100-70"
       ]);
     expect(body.controllers[1]).toMatchObject({ minutes: 26, connections: [{ online: false }, { online: false }] });
+    // The region the recording gave, or else the one the dataset's callsign prefix ("XX") is in.
+    expect(body.controllers[0].connections.map((c: { region: string | null }) => c.region)).toEqual(["australia", "australia"]);
+    expect(body.controllers[2].connections[0].region).toBe("australia");
   });
   it("limits how fast one address may call", async () => {
     const limited = await (await import("./app.js")).buildApp();
