@@ -44,12 +44,12 @@ type Check = z.infer<typeof reportSchema>["flights"][number];
 
 // One timing of a leg: vatSys's estimate against when the aircraft got there (or will, at its
 // groundspeed), with when the leg began and the TAS it was flown at, where the plugin sent them.
-type Timing = { delta: number; start?: string | null; eto: string; actual: string; tas?: number | null };
+type Timing = { delta: number; start?: string | null; eto?: string | null; actual?: string | null; tas?: number | null };
 
 function timings(check: Check): Timing[] {
   const found: Timing[] = [];
   if (check.last) found.push({ delta: check.last.delta_seconds, start: check.last.start, eto: check.last.eto, actual: check.last.ato, tas: check.last.tas });
-  if (check.status === "monitoring" && typeof check.projected_delta_seconds === "number" && check.eto && check.projected)
+  if (check.status === "monitoring" && typeof check.projected_delta_seconds === "number")
     found.push({ delta: check.projected_delta_seconds, start: check.leg_start, eto: check.eto, actual: check.projected, tas: check.leg_tas });
   return found;
 }
@@ -72,7 +72,7 @@ const MIN_LEG_SECONDS = 120;
 // taking), to the nearest 10 kt. Null when the leg's start or TAS was not sent, or the leg is short.
 export function recommendedTas(check: Check): number | null {
   const timing = worstTiming(check);
-  if (!timing?.start || !timing.tas) return null;
+  if (!timing?.start || !timing.tas || !timing.eto || !timing.actual) return null;
   const start = Date.parse(timing.start);
   const planned = (Date.parse(timing.eto) - start) / 1000;
   const flown = (Date.parse(timing.actual) - start) / 1000;
