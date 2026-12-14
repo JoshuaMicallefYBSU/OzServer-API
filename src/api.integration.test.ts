@@ -1451,49 +1451,50 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
       `VOZ3:waiting:-:${extender.callsign}`
     ]);
   });
-  it("lists every controller connected during a stretch of time, by name where VATSIM gave one", async () => {
-    const { recordSessions } = await import("./sessions.js");
-    await db.query("TRUNCATE controller_sessions CASCADE");
+  it("lists every controller connected during an event, from its recording and the sessions, by name where VATSIM gave one", async () => {
+    await db.query("TRUNCATE record_events, record_frames, controller_sessions CASCADE");
     await db.query("TRUNCATE controller_names");
-    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000);
-    const list = (from: Date | string, to: Date | string, token: string | null = consoleToken) => app.inject({
-      method: "GET", remoteAddress,
-      url: `/api/v1/admin/event-controllers?from=${encodeURIComponent(typeof from === "string" ? from : from.toISOString())}&to=${encodeURIComponent(typeof to === "string" ? to : to.toISOString())}`,
-      headers: token ? { authorization: `Bearer ${token}` } : {}
-    });
-
-    // Named by the feed as it records them; one hides their name behind their CID.
-    await recordSessions([
-      { cid: 1000001, callsign: "XX-GRP_CTR", facility: 6, rating: 5, logon_time: hoursAgo(3).toISOString(), name: "Joshua M" },
-      { cid: 1000004, callsign: "XX-INA_CTR", facility: 6, rating: 4, logon_time: hoursAgo(2).toISOString(), name: "1000004" }
-    ], hoursAgo(1));
-    // An earlier connection of Joshua's, recorded before names were: named all the same.
+    await db.query(
+      `INSERT INTO record_events (id,name,start_time,end_time) VALUES (95,'Past Night',now()-interval '3 hours',now()-interval '1 hour')`);
+    // Two controllers lists, as frames record them, and frames a minute apart naming them.
+    const blob = async (data: unknown) => Number((await db.query(
+      "INSERT INTO record_blobs (hash,data) VALUES ($1,$2) RETURNING id", [`event-controllers-${Math.random()}`, JSON.stringify(data)])).rows[0].id);
+    const both = await blob([{ cid: 1000001, callsign: "XX-GRP_CTR" }, { cid: 1000002, callsign: "XX-SY_APP" }]);
+    const one = await blob([{ cid: 1000002, callsign: "XX-SY_APP" }]);
+    const frame = (minutesAgo: number, controllers: number) => db.query(
+      "INSERT INTO record_frames (at,ops,controllers,atis,arrivals,aircraft) VALUES (date_trunc('minute',now())-($1*interval '1 minute'),$2,$2,$2,$2,'[]')",
+      [minutesAgo, controllers]);
+    for (const minutes of [170, 169, 168]) await frame(minutes, both);
+    await frame(167, one);
+    for (const minutes of [120, 119]) await frame(minutes, both);
+    // Long before the event: not part of it.
+    await frame(60 * 24 * 10, both);
+    // A connection only the sessions know of, and one that runs on from where the recording has it.
     await db.query(
       `INSERT INTO controller_sessions (cid,callsign,logon_at,last_seen_at) VALUES
-         (1000001,'XX-OUT_APP',$1,$2), (1000009,'XX-OLD_TWR',$3,$4)`,
-      [hoursAgo(6), hoursAgo(5), hoursAgo(30), hoursAgo(29)]);
+         (1000003,'XX-INL_CTR',date_trunc('minute',now())-interval '100 minutes',date_trunc('minute',now())-interval '70 minutes'),
+         (1000002,'XX-SY_APP',date_trunc('minute',now())-interval '123 minutes',date_trunc('minute',now())-interval '100 minutes')`);
+    await db.query("INSERT INTO controller_names (cid,name) VALUES (1000001,'Joshua M')");
 
-    expect((await list(hoursAgo(8), hoursAgo(0), null)).statusCode).toBe(401);
-    expect((await list(hoursAgo(1), hoursAgo(2))).statusCode).toBe(400);
-    expect((await list("yesterday", hoursAgo(0))).statusCode).toBe(400);
-    expect((await list(hoursAgo(24 * 9), hoursAgo(0))).statusCode).toBe(400);
+    const get = (id: string, token: string | null = consoleToken) => app.inject({
+      method: "GET", remoteAddress, url: `/api/v1/admin/records/${id}/controllers`,
+      headers: token ? { authorization: `Bearer ${token}` } : {}
+    });
+    expect((await get("95", null)).statusCode).toBe(401);
+    expect((await get("96")).statusCode).toBe(404);
 
-    const body = (await list(hoursAgo(8), hoursAgo(0))).json();
-    expect(body.controllers.map((c: { cid: number; name: string | null; connections: Array<{ callsign: string }> }) =>
-      `${c.name ?? c.cid}: ${c.connections.map(x => x.callsign).join(", ")}`))
-      .toEqual(["Joshua M: XX-OUT_APP, XX-GRP_CTR", "1000004: XX-INA_CTR"]);
-    // 60 minutes on XX-OUT_APP and 120 on XX-GRP_CTR, last seen an hour ago: not online now.
-    expect(body.controllers[0]).toMatchObject({ minutes: 180, rating: 5, division: "VATPAC" });
-    expect(body.controllers[0].connections[1]).toMatchObject({ online: false, plugin: true });
-
-    // Only what overlaps the range.
-    expect((await list(hoursAgo(31), hoursAgo(28))).json().controllers.map((c: { cid: number }) => c.cid)).toEqual([1000009]);
-
-    await db.query(
-      `INSERT INTO record_events (id,name,start_time,end_time) VALUES (91,'Recent Night',now()-interval '3 days',now()-interval '3 days'+interval '4 hours')
-       ON CONFLICT (id) DO NOTHING`);
-    const events = (await app.inject({ method: "GET", url: "/api/v1/admin/event-controllers/events", remoteAddress, headers: { authorization: `Bearer ${consoleToken}` } })).json();
-    expect(events.events.map((e: { name: string }) => e.name)).toContain("Recent Night");
+    const body = (await get("95")).json();
+    expect(body.event).toMatchObject({ id: 95, name: "Past Night" });
+    const now = Date.now() - Date.now() % 60_000;
+    const ago = (iso: string) => Math.round((now - Date.parse(iso)) / 60_000);
+    expect(body.controllers.map((c: { cid: number; name: string | null; connections: Array<{ callsign: string; from: string; to: string }> }) =>
+      `${c.name ?? c.cid}: ${c.connections.map(x => `${x.callsign} ${ago(x.from)}-${ago(x.to)}`).join(", ")}`))
+      .toEqual([
+        "Joshua M: XX-GRP_CTR 170-168, XX-GRP_CTR 120-119",
+        "1000002: XX-SY_APP 170-167, XX-SY_APP 123-100",
+        "1000003: XX-INL_CTR 100-70"
+      ]);
+    expect(body.controllers[1]).toMatchObject({ minutes: 26, connections: [{ online: false }, { online: false }] });
   });
   it("limits how fast one address may call", async () => {
     const limited = await (await import("./app.js")).buildApp();

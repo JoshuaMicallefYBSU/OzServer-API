@@ -1,74 +1,105 @@
 import type { FastifyInstance } from "fastify";
-import { z } from "zod";
 import { pool } from "../db.js";
 import { consoleAuth } from "./divisions.js";
+import { findEvent } from "./records.js";
 
-// Every controller who was connected during a stretch of time - an event, say - with each of their
-// connections in it: for the website's /console (All controllers), which only those with the
-// "view all event controllers" attribute may open. Read from controller_sessions (sessions.ts),
-// which holds every live connection on a dataset callsign or by a plugin user since 8 Dec 2026.
+// Every controller who was connected during an event, with each of their connections: for the
+// website's event records (/records/{event}), where only those with the "view all event controllers"
+// attribute see it. Names and CIDs together, so behind the console token, never public.
+//
+// Two sources, merged:
+//   - the event's recording (records.ts): every frame, about one each 15 s, holds the controllers
+//     then on the network by CID and callsign. A callsign seen in frame after frame is one
+//     connection, from the first frame it is in to the last.
+//   - controller_sessions (sessions.ts), every live connection on a dataset callsign or by a plugin
+//     user since 8 Dec 2026, which knows when each began and ended to the feed's 15 s as well.
+// Names are VATSIM's, from controller_names, for anyone connected since those were kept; anyone
+// else is their CID.
 
+// Missing from the recording for no longer than this, a callsign is still the same connection: a
+// reconnect, or a frame or two the feed left them out of.
+const GAP_SECONDS = 5 * 60;
 // A connection seen this recently is still going.
 const ONLINE_SECONDS = 60;
-// The longest stretch asked for at once.
-const MAX_RANGE_HOURS = 7 * 24;
-// Events offered to pick from: those that started within this many days.
-const EVENT_DAYS = 30;
 
-const time = z.string().datetime({ offset: true });
-const querySchema = z.object({ from: time, to: time }).refine(
-  q => Date.parse(q.to) > Date.parse(q.from), { message: "to must be after from." }).refine(
-  q => Date.parse(q.to) - Date.parse(q.from) <= MAX_RANGE_HOURS * 3_600_000, { message: `At most ${MAX_RANGE_HOURS / 24} days at once.` });
-
-type Row = {
-  cid: number; name: string | null; callsign: string; division: string | null; rating: number | null;
-  logon_at: Date; last_seen_at: Date; plugin: boolean; online: boolean;
-};
+type Span = { callsign: string; from: Date; to: Date };
 
 export async function adminEventControllerRoutes(app: FastifyInstance): Promise<void> {
   await app.register(async admin => {
     admin.addHook("preHandler", consoleAuth);
 
-    // Recent events, for the console to offer their times.
-    admin.get("/admin/event-controllers/events", async () => {
-      const events = (await pool.query<{ id: number; name: string; start_time: Date; end_time: Date }>(
-        `SELECT id, name, start_time, end_time FROM record_events
-          WHERE start_time >= now() - make_interval(days => $1) AND start_time <= now() + interval '1 day'
-          ORDER BY start_time DESC`, [EVENT_DAYS])).rows;
-      return { events };
-    });
+    // Each controller connected at any point in the event's recording window, earliest on first,
+    // with their connections cut to that window.
+    admin.get<{ Params: { id: string } }>("/admin/records/:id/controllers", async (request, reply) => {
+      const event = await findEvent(request.params.id);
+      if (!event) return reply.code(404).send({ message: "No such event." });
+      const from: Date = event.window_from, to: Date = event.window_to;
 
-    // Each controller connected at any point between from and to, earliest on first, with every
-    // connection of theirs that overlaps it - in full, not cut to the range.
-    admin.get<{ Querystring: { from?: string; to?: string } }>("/admin/event-controllers", async (request, reply) => {
-      const query = querySchema.safeParse(request.query);
-      if (!query.success) return reply.code(400).send({ message: query.error.issues[0]?.message ?? "from and to must be times." });
-      const { from, to } = query.data;
+      const [recorded, sessions] = await Promise.all([
+        // Gaps and islands: a callsign's frames, numbered into runs wherever GAP_SECONDS pass
+        // between two of them.
+        pool.query<{ cid: number; callsign: string; from_at: Date; to_at: Date }>(
+          `WITH seen AS (
+             SELECT DISTINCT (c->>'cid')::int AS cid, c->>'callsign' AS callsign, f.at
+               FROM record_frames f
+               JOIN record_blobs b ON b.id = f.controllers
+               CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.data) = 'array' THEN b.data ELSE '[]'::jsonb END) c
+              WHERE f.at BETWEEN $1 AND $2 AND c->>'cid' ~ '^[0-9]{1,9}$' AND coalesce(c->>'callsign', '') <> ''),
+           marked AS (
+             SELECT cid, callsign, at,
+                    CASE WHEN at - lag(at) OVER (PARTITION BY cid, callsign ORDER BY at) > make_interval(secs => $3) THEN 1 ELSE 0 END AS starts
+               FROM seen),
+           runs AS (
+             SELECT cid, callsign, at, sum(starts) OVER (PARTITION BY cid, callsign ORDER BY at) AS run FROM marked)
+           SELECT cid, callsign, min(at) AS from_at, max(at) AS to_at FROM runs GROUP BY cid, callsign, run`,
+          [from, to, GAP_SECONDS]),
+        pool.query<{ cid: number; callsign: string; from_at: Date; to_at: Date }>(
+          `SELECT cid, callsign, greatest(logon_at, $1) AS from_at, least(last_seen_at, $2) AS to_at
+             FROM controller_sessions WHERE logon_at < $2 AND last_seen_at > $1`, [from, to])
+      ]);
 
-      const rows = (await pool.query<Row>(
-        `SELECT s.cid, n.name, s.callsign, s.division, s.rating, s.logon_at, s.last_seen_at, s.plugin,
-                s.last_seen_at >= now() - make_interval(secs => $3) AS online
-           FROM controller_sessions s LEFT JOIN controller_names n ON n.cid = s.cid
-          WHERE s.logon_at < $2::timestamptz AND s.last_seen_at > $1::timestamptz
-          ORDER BY s.logon_at, s.callsign`, [from, to, ONLINE_SECONDS])).rows;
-
-      const controllers = new Map<number, {
-        cid: number; name: string | null; division: string | null; rating: number | null; minutes: number;
-        connections: Array<{ callsign: string; logon_at: Date; last_seen_at: Date; online: boolean; plugin: boolean }>;
-      }>();
-      for (const row of rows) {
-        const controller = controllers.get(row.cid) ?? { cid: row.cid, name: row.name, division: row.division, rating: row.rating, minutes: 0, connections: [] };
-        controllers.set(row.cid, controller);
-        controller.division ??= row.division;
-        controller.rating = row.rating ?? controller.rating;
-        controller.connections.push({ callsign: row.callsign, logon_at: row.logon_at, last_seen_at: row.last_seen_at, online: row.online, plugin: row.plugin });
-        // Minutes inside the range, for the total shown beside the name.
-        const start = Math.max(row.logon_at.getTime(), Date.parse(from));
-        const end = Math.min(row.last_seen_at.getTime(), Date.parse(to));
-        controller.minutes += Math.max(0, Math.round((end - start) / 60_000));
+      // Per CID, every span from either source, then those of one callsign that overlap or nearly
+      // meet made one.
+      const spans = new Map<number, Span[]>();
+      for (const row of [...recorded.rows, ...sessions.rows]) {
+        const list = spans.get(row.cid) ?? [];
+        spans.set(row.cid, list);
+        list.push({ callsign: row.callsign, from: row.from_at, to: row.to_at });
       }
+      const names = spans.size === 0 ? new Map<number, string>() : new Map((await pool.query<{ cid: number; name: string }>(
+        "SELECT cid, name FROM controller_names WHERE cid = ANY($1::int[])", [[...spans.keys()]])).rows.map(row => [row.cid, row.name]));
 
-      return { from, to, controllers: [...controllers.values()] };
+      const now = Date.now();
+      const controllers = [...spans].map(([cid, list]) => {
+        const connections = merge(list).map(span => ({
+          callsign: span.callsign, from: span.from, to: span.to,
+          online: span.to.getTime() >= now - ONLINE_SECONDS * 1000
+        }));
+        const minutes = connections.reduce((total, c) => total + Math.round((c.to.getTime() - c.from.getTime()) / 60_000), 0);
+        return { cid, name: names.get(cid) ?? null, minutes, connections };
+      }).sort((a, b) => start(a.connections) - start(b.connections) || a.cid - b.cid);
+
+      return {
+        event: { id: event.id, slug: event.slug, name: event.name, start_time: event.start_time, end_time: event.end_time, window_from: from, window_to: to },
+        controllers
+      };
     });
   });
+}
+
+const start = (connections: Array<{ from: Date }>) => connections[0]?.from.getTime() ?? 0;
+
+// One callsign's spans that overlap, or have under GAP_SECONDS between them, as one; earliest first.
+function merge(spans: Span[]): Span[] {
+  const sorted = [...spans].sort((a, b) => a.callsign.localeCompare(b.callsign) || a.from.getTime() - b.from.getTime());
+  const merged: Span[] = [];
+  for (const span of sorted) {
+    const last = merged.at(-1);
+    if (last && last.callsign === span.callsign && span.from.getTime() - last.to.getTime() <= GAP_SECONDS * 1000) {
+      if (span.to > last.to) last.to = span.to;
+    } else {
+      merged.push({ ...span });
+    }
+  }
+  return merged.sort((a, b) => a.from.getTime() - b.from.getTime() || a.callsign.localeCompare(b.callsign));
 }

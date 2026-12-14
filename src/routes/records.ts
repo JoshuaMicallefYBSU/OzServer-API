@@ -36,7 +36,7 @@ function status(event: { window_from: Date; window_to: Date }, frames: number): 
 
 // The event a request names, by its slug or its VATSIM id, with its slug. One that is neither - an
 // id is an integer column - is an event that does not exist.
-async function findEvent(value: string) {
+export async function findEvent(value: string) {
   const byId = /^[0-9]{1,9}$/.test(value);
   if (!byId && !/^[0-9]{2}[a-z]{3}[0-9]{2}-[a-z0-9-]{1,140}$/.test(value)) return undefined;
   // Every event, since a slug depends on the others of its name that day. There are a few hundred a
