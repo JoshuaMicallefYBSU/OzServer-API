@@ -29,8 +29,10 @@ async function sessionsAuth(request: FastifyRequest, reply: FastifyReply): Promi
 }
 
 // The homepage's controller figures, for each region: what its positions were worked for over the
-// last STATS_DAYS days. Positions, never people - nobody's connections are shown to anyone else
-// (/my-stats is the only place a controller's own are). Public, like /map, and cached.
+// last STATS_DAYS days. Positions, not people - nobody's connections are listed for anyone else
+// (/my-stats is the only place a controller's own are) - except the region's two record holders, the
+// longest connection and the most tags over one, named by CID and their first name as VATSIM gave it
+// (controller_names, once saved). Public, like /map, and cached.
 const STATS_DAYS = 30;
 const STATS_CACHE_MS = 60_000;
 let statsCache: { expires: number; value: Awaited<ReturnType<typeof controllerStats>> } | null = null;
@@ -44,6 +46,9 @@ export async function controllerStats() {
       WHERE last_seen_at >= now() - make_interval(days => $1) AND division IS NOT NULL`, [STATS_DAYS])).rows;
 
   const regions: Record<string, unknown> = {};
+  const names = new Map((await pool.query<{ cid: number; name: string }>("SELECT cid,name FROM controller_names")).rows
+    .map(row => [row.cid, row.name.trim().split(/\s+/)[0] || null]));
+  const who = (row: { cid: number }) => ({ cid: row.cid, first_name: names.get(row.cid) ?? null });
   for (const [region, division] of Object.entries(DIVISIONS)) {
     const own = rows.filter(row => row.division === division);
     const byPosition = new Map<string, number>();
@@ -68,8 +73,10 @@ export async function controllerStats() {
       types: Object.fromEntries(Object.entries(byType).map(([type, minutes]) => [type, Math.round(minutes / 6) / 10])),
       top_positions: [...byPosition].sort((a, b) => b[1] - a[1]).slice(0, 3)
         .map(([callsign, total]) => ({ callsign, hours: Math.round(total / 6) / 10 })),
-      longest: longest && { callsign: longest.callsign, minutes: minutes(longest), logon_at: longest.logon_at },
-      most_tags: busiest && { callsign: busiest.callsign, tags: busiest.tags_controlled, logon_at: busiest.logon_at }
+      longest: longest && { callsign: longest.callsign, minutes: minutes(longest), logon_at: longest.logon_at, ...who(longest) },
+      // Tags controlled over the whole connection, each held a minute or more and counted once: not
+      // the most held at one time (peak_tags).
+      most_tags: busiest && { callsign: busiest.callsign, tags: busiest.tags_controlled, logon_at: busiest.logon_at, ...who(busiest) }
     };
   }
   return { days: STATS_DAYS, regions };

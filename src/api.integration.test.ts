@@ -1322,7 +1322,9 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     });
     expect(earlier.events[0].slug).toMatch(/overlapping-night$/);
 
-    // The homepage's figures: by region, positions only, and nobody's CID.
+    // The homepage's figures: by region, positions only, except the two record holders, by CID and
+    // first name once VATSIM has given one.
+    await db.query("INSERT INTO controller_names (cid,name) VALUES (1000001,'Joshua Micallef') ON CONFLICT (cid) DO UPDATE SET name=EXCLUDED.name");
     const stats = (await app.inject({ method: "GET", url: "/api/v1/map/controller-stats", remoteAddress })).json();
     expect(stats.days).toBe(30);
     expect(stats.regions.australia.connections).toBe(3);
@@ -1332,10 +1334,12 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     expect(stats.regions.australia.types.ENR).toBe(stats.regions.australia.hours);
     expect(stats.regions["new-zealand"].types).toEqual({ ADC: 0, TCU: 0, ENR: 0 });
     expect(stats.regions.australia.top_positions[0].callsign).toBe("XX-GRP_CTR");
-    expect(stats.regions.australia.longest).toMatchObject({ callsign: "XX-GRP_CTR" });
-    expect(stats.regions.australia.most_tags).toMatchObject({ callsign: "XX-GRP_CTR", tags: 1 });
+    expect(stats.regions.australia.longest).toMatchObject({ callsign: "XX-GRP_CTR", cid: 1000001, first_name: "Joshua" });
+    expect(stats.regions.australia.most_tags).toMatchObject({ callsign: "XX-GRP_CTR", tags: 1, cid: 1000001, first_name: "Joshua" });
     expect(stats.regions["new-zealand"]).toMatchObject({ connections: 0, top_positions: [], longest: null, most_tags: null });
-    expect(JSON.stringify(stats)).not.toContain("1000001");
+    // Nobody else: the other controller is only counted.
+    expect(JSON.stringify(stats)).not.toContain("1000004");
+    await db.query("DELETE FROM controller_names WHERE cid=1000001");
     await db.query("DELETE FROM flight_data_records WHERE server='live'");
   });
 
@@ -1383,6 +1387,28 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     expect(controller.sessions[0]).toMatchObject({ cid: 1000004, callsign: "XX-INA_CTR" });
     const everyone = (await call("GET", "/stats/PAC/all-controllers?days=7", undefined, key)).json();
     expect(everyone.all_controllers.map((c: { cid: number }) => c.cid).sort()).toEqual([1000001, 1000004]);
+    // The weekly roundup: behind the key as well, ranked, and no record without an earlier connection to beat.
+    expect((await call("GET", "/stats/PAC/roundup?days=7")).statusCode).toBe(401);
+    const week = (await call("GET", "/stats/PAC/roundup?days=7", undefined, key)).json();
+    expect(week.filter).toEqual({ kind: "roundup" });
+    expect(week.total).toMatchObject({ sessions: 3, controllers: 2 });
+    expect(week.total.average_minutes).toBe(Math.round(week.total.minutes / 3));
+    expect(week.top_controllers.map((c: { cid: number }) => c.cid).sort()).toEqual([1000001, 1000004]);
+    expect(week.top_positions.find((p: { callsign: string }) => p.callsign === "XX-GRP_CTR").sessions).toBe(2);
+    expect(week.top_sessions[0].minutes).toBeGreaterThanOrEqual(week.top_sessions.at(-1).minutes);
+    expect(week.top_sessions.every((s: { record: boolean }) => !s.record)).toBe(true);
+    expect(week.previous_record_minutes).toBeNull();
+    // All enroute, the tag held on XX-GRP_CTR, the whole week on one Sydney day or two.
+    expect(week.types).toEqual({ ADC: 0, TCU: 0, ENR: week.total.minutes });
+    expect(week.most_tags).toMatchObject({ cid: 1000001, callsign: "XX-GRP_CTR", count: 1 });
+    expect(week.peak_tags).toMatchObject({ cid: 1000001, count: 2 });
+    expect(week).toMatchObject({ tags_controlled: 1, handoffs: 1 });
+    expect(week.busiest_day.date).toMatch(/^\d{4}-\d\d-\d\d$/);
+    // A week on, the longest of these is the one to beat.
+    const ahead = (ms: number) => new Date(Date.now() + ms).toISOString();
+    const later = (await call("GET", `/stats/PAC/roundup?from=${ahead(3_600_000)}&to=${ahead(86_400_000)}`, undefined, key)).json();
+    expect(later).toMatchObject({ total: { sessions: 0, minutes: 0, average_minutes: 0 }, top_sessions: [] });
+    expect(later.previous_record_minutes).toBe(week.top_sessions[0].minutes);
     // Another division's figures leave these out; a period before they connected has none.
     expect((await call("GET", "/stats/NZ/cid/1000001", undefined, consoleToken)).json().connections).toBe(0);
     expect((await call("GET", "/stats/PAC/cid/1000001?from=2020-01-01&to=2020-02-01", undefined, key)).json().connections).toBe(0);

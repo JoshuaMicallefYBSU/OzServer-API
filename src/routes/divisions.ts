@@ -5,7 +5,7 @@ import { tokenMatches } from "../auth.js";
 import { config } from "../config.js";
 import { pool } from "../db.js";
 import { REGIONS } from "../regions.js";
-import { allControllers, filteredStats, type Filter, type Period } from "../division-stats.js";
+import { allControllers, filteredStats, roundup, type Filter, type Period } from "../division-stats.js";
 import { cachedControllerStats } from "./sessions.js";
 
 // Each division's public stats, under the short code the console gives it (migrations/021_divisions.sql):
@@ -18,6 +18,8 @@ import { cachedControllerStats } from "./sessions.js";
 //
 //   GET /stats/{code}/cid/{cid}         one controller's own figures
 //   GET /stats/{code}/all-controllers   every controller's, by CID
+//   GET /stats/{code}/roundup           the period's coverage and top controllers, connections and
+//                                       positions, for the OzSystems bot's weekly message
 //
 // which name people, and need one of that division's keys as a bearer token
 // (migrations/022_division_tokens.sql). A key opens its own division and no other.
@@ -116,23 +118,23 @@ export async function publicDivisionRoutes(app: FastifyInstance): Promise<void> 
   // One position, some position types, one controller, or every controller in the division.
   //   /stats/PAC/callsign/ml-gun_ctr    /stats/PAC/facility/ctr,fss
   //   /stats/PAC/cid/1342084            /stats/PAC/all-controllers
-  const answer = async (request: FastifyRequest, reply: FastifyReply, filter: Filter | "all-controllers") => {
+  const answer = async (request: FastifyRequest, reply: FastifyReply, filter: Filter | "all-controllers" | "roundup") => {
     const params = request.params as { division: string };
     const division = await divisionByCode(params.division);
     if (!division) return reply.code(404).send({ message: "No division has that code." });
     // A controller's own figures, or everyone's by CID: the division's key only.
-    if ((filter === "all-controllers" || filter.kind === "cid") && !(await holdsKey(request, division))) {
+    if ((filter === "all-controllers" || filter === "roundup" || filter.kind === "cid") && !(await holdsKey(request, division))) {
       return reply.code(401).send({ message: `A ${division.name} key is required, as a bearer token.` });
     }
     const asked = period(request.query as Record<string, unknown>);
     if (!asked) return reply.code(400).send({ message: "days must be 1-3660, or from and to dates with from first and at most 3660 days apart." });
     const key = `${division.code}|${JSON.stringify(filter)}|${Math.floor(asked.from.getTime() / ANSWER_MS)}|${Math.floor(asked.to.getTime() / ANSWER_MS)}`;
-    const figures = await remembered(key, () => filter === "all-controllers"
-      ? allControllers(division.name, asked)
+    const figures = await remembered(key, () => filter === "all-controllers" ? allControllers(division.name, asked)
+      : filter === "roundup" ? roundup(division.name, asked)
       : filteredStats(division.name, filter, asked));
     return {
       division: described(division),
-      ...(filter === "all-controllers" ? { filter: { kind: "all-controllers" } } : { filter }),
+      ...(typeof filter === "string" ? { filter: { kind: filter } } : { filter }),
       from: asked.from, to: asked.to,
       ...(figures as object)
     };
@@ -159,6 +161,9 @@ export async function publicDivisionRoutes(app: FastifyInstance): Promise<void> 
 
   app.get<{ Params: { division: string } }>("/stats/:division/all-controllers", (request, reply) =>
     answer(request, reply, "all-controllers"));
+
+  app.get<{ Params: { division: string } }>("/stats/:division/roundup", (request, reply) =>
+    answer(request, reply, "roundup"));
 }
 
 // CONSOLE_TOKEN, as a bearer token; 404 without one configured, as the console's message routes.

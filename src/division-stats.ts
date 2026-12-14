@@ -120,3 +120,80 @@ export async function allControllers(divisionName: string, period: Period) {
   }).sort((a, b) => b.hours - a.hours || a.cid - b.cid);
   return { ...summary(list), all_controllers: controllers };
 }
+
+// The week's roundup the OzSystems bot sends (its discord:atc-roundup): the division's coverage over
+// the period, and its top controllers, connections and positions. Minutes are those inside the
+// period, except a connection's own, which is its whole length: those that began in the period are
+// the ones ranked. A connection is a record when longer than every one the division had before the
+// period, there being any. Names are VATSIM's (controller_names), where it gave one.
+export async function roundup(divisionName: string, period: Period, limit = 10) {
+  const list = (await rows(divisionName, { kind: "all" }, period)).filter(row => row.minutes_in > 0);
+  const names = list.length === 0 ? new Map<number, string>() : new Map((await pool.query<{ cid: number; name: string }>(
+    "SELECT cid,name FROM controller_names WHERE cid = ANY($1::int[])", [[...new Set(list.map(row => row.cid))]])).rows.map(row => [row.cid, row.name]));
+  const before = (await pool.query<{ minutes: number | null }>(
+    `SELECT max(EXTRACT(EPOCH FROM (last_seen_at - logon_at)) / 60)::float AS minutes
+       FROM controller_sessions WHERE division=$1 AND logon_at < $2`, [divisionName, period.from])).rows[0]?.minutes ?? null;
+  const round = (minutes: number) => Math.round(minutes);
+  const total = list.reduce((sum, row) => sum + row.minutes_in, 0);
+
+  const grouped = <K>(key: (row: Row) => K) => {
+    const groups = new Map<K, { sessions: number; minutes: number }>();
+    for (const row of list) {
+      const group = groups.get(key(row)) ?? { sessions: 0, minutes: 0 };
+      group.sessions++;
+      group.minutes += row.minutes_in;
+      groups.set(key(row), group);
+    }
+    return [...groups].sort((a, b) => b[1].minutes - a[1].minutes).slice(0, limit);
+  };
+
+  return {
+    total: {
+      minutes: round(total), sessions: list.length, controllers: new Set(list.map(row => row.cid)).size,
+      average_minutes: list.length ? round(total / list.length) : 0
+    },
+    top_controllers: grouped(row => row.cid).map(([cid, group]) =>
+      ({ cid, name: names.get(cid) ?? null, sessions: group.sessions, minutes: round(group.minutes) })),
+    top_sessions: list.filter(row => row.logon_at >= period.from)
+      .sort((a, b) => minutesOf(b) - minutesOf(a)).slice(0, limit).map(row => ({
+        cid: row.cid, name: names.get(row.cid) ?? null, callsign: row.callsign, minutes: minutesOf(row), logon_at: row.logon_at,
+        record: before !== null && minutesOf(row) > before
+      })),
+    top_positions: grouped(row => row.callsign.toUpperCase()).map(([callsign, group]) =>
+      ({ callsign, sessions: group.sessions, minutes: round(group.minutes) })),
+    previous_record_minutes: before === null ? null : round(before),
+    // Hours by kind of position, as the homepage groups them.
+    types: Object.fromEntries(["ADC", "TCU", "ENR"].map(type => [type, round(list
+      .filter(row => TYPE_GROUP[facilityType(row.callsign)] === type).reduce((sum, row) => sum + row.minutes_in, 0))])),
+    // Tags controlled over a whole connection (each held a minute or more, counted once), and the
+    // most held at one time: the connection with the most of each.
+    most_tags: highlight(list, row => row.tags_controlled, names),
+    peak_tags: highlight(list, row => row.peak_tags, names),
+    tags_controlled: list.reduce((sum, row) => sum + row.tags_controlled, 0),
+    handoffs: list.reduce((sum, row) => sum + row.handoffs_out, 0),
+    plugin_minutes: round(list.filter(row => row.plugin).reduce((sum, row) => sum + row.minutes_in, 0)),
+    busiest_day: busiestDay(list, period)
+  };
+}
+
+function highlight(list: Row[], score: (row: Row) => number, names: Map<number, string>) {
+  const top = list.reduce<Row | null>((best, row) => score(row) > (best ? score(best) : 0) ? row : best, null);
+  return top && { cid: top.cid, name: names.get(top.cid) ?? null, callsign: top.callsign, count: score(top), logon_at: top.logon_at };
+}
+
+// The Sydney day with the most hours controlled in the period: its date (YYYY-MM-DD) and minutes.
+// Each connection is split across days in quarter hours, which is close enough for a roundup.
+const SYDNEY_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Australia/Sydney", year: "numeric", month: "2-digit", day: "2-digit" });
+function busiestDay(list: Row[], period: Period) {
+  const STEP = 15 * 60_000;
+  const days = new Map<string, number>();
+  for (const row of list) {
+    const end = Math.min(row.last_seen_at.getTime(), period.to.getTime());
+    for (let at = Math.max(row.logon_at.getTime(), period.from.getTime()); at < end; at += STEP) {
+      const day = SYDNEY_DAY.format(at);
+      days.set(day, (days.get(day) ?? 0) + Math.min(STEP, end - at) / 60_000);
+    }
+  }
+  const best = [...days].sort((a, b) => b[1] - a[1])[0];
+  return best ? { date: best[0], minutes: Math.round(best[1]) } : null;
+}

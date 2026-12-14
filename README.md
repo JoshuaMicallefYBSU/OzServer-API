@@ -239,6 +239,7 @@ Each VATSIM division OzServer covers has a short code, set in the website's /con
 | `GET /stats/{code}/facility/{types}` | Positions by callsign suffix, up to 10 (`/stats/PAC/facility/ctr,fss`): their figures |
 | `GET /stats/{code}/cid/{cid}` | One controller: their figures and connections. **Needs a key of that division's** as a bearer token |
 | `GET /stats/{code}/all-controllers` | The division's figures and every controller's (`all_controllers`, most hours first). **Needs a key of that division's** |
+| `GET /stats/{code}/roundup` | The period's coverage (`total`) and its top controllers, connections (with `record` when longer than any before the period) and positions, for the OzSystems bot's weekly Discord roundup. **Needs a key of that division's** |
 
 The four take `?days=` (1-3660, 30 by default) or `?from=` and `?to=` (ISO 8601). Figures are hours
 (inside the period), connections, controllers, tags controlled, handoffs, hours with the plugin,
