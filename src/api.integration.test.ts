@@ -1451,6 +1451,50 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
       `VOZ3:waiting:-:${extender.callsign}`
     ]);
   });
+  it("lists every controller connected during a stretch of time, by name where VATSIM gave one", async () => {
+    const { recordSessions } = await import("./sessions.js");
+    await db.query("TRUNCATE controller_sessions CASCADE");
+    await db.query("TRUNCATE controller_names");
+    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000);
+    const list = (from: Date | string, to: Date | string, token: string | null = consoleToken) => app.inject({
+      method: "GET", remoteAddress,
+      url: `/api/v1/admin/event-controllers?from=${encodeURIComponent(typeof from === "string" ? from : from.toISOString())}&to=${encodeURIComponent(typeof to === "string" ? to : to.toISOString())}`,
+      headers: token ? { authorization: `Bearer ${token}` } : {}
+    });
+
+    // Named by the feed as it records them; one hides their name behind their CID.
+    await recordSessions([
+      { cid: 1000001, callsign: "XX-GRP_CTR", facility: 6, rating: 5, logon_time: hoursAgo(3).toISOString(), name: "Joshua M" },
+      { cid: 1000004, callsign: "XX-INA_CTR", facility: 6, rating: 4, logon_time: hoursAgo(2).toISOString(), name: "1000004" }
+    ], hoursAgo(1));
+    // An earlier connection of Joshua's, recorded before names were: named all the same.
+    await db.query(
+      `INSERT INTO controller_sessions (cid,callsign,logon_at,last_seen_at) VALUES
+         (1000001,'XX-OUT_APP',$1,$2), (1000009,'XX-OLD_TWR',$3,$4)`,
+      [hoursAgo(6), hoursAgo(5), hoursAgo(30), hoursAgo(29)]);
+
+    expect((await list(hoursAgo(8), hoursAgo(0), null)).statusCode).toBe(401);
+    expect((await list(hoursAgo(1), hoursAgo(2))).statusCode).toBe(400);
+    expect((await list("yesterday", hoursAgo(0))).statusCode).toBe(400);
+    expect((await list(hoursAgo(24 * 9), hoursAgo(0))).statusCode).toBe(400);
+
+    const body = (await list(hoursAgo(8), hoursAgo(0))).json();
+    expect(body.controllers.map((c: { cid: number; name: string | null; connections: Array<{ callsign: string }> }) =>
+      `${c.name ?? c.cid}: ${c.connections.map(x => x.callsign).join(", ")}`))
+      .toEqual(["Joshua M: XX-OUT_APP, XX-GRP_CTR", "1000004: XX-INA_CTR"]);
+    // 60 minutes on XX-OUT_APP and 120 on XX-GRP_CTR, last seen an hour ago: not online now.
+    expect(body.controllers[0]).toMatchObject({ minutes: 180, rating: 5, division: "VATPAC" });
+    expect(body.controllers[0].connections[1]).toMatchObject({ online: false, plugin: true });
+
+    // Only what overlaps the range.
+    expect((await list(hoursAgo(31), hoursAgo(28))).json().controllers.map((c: { cid: number }) => c.cid)).toEqual([1000009]);
+
+    await db.query(
+      `INSERT INTO record_events (id,name,start_time,end_time) VALUES (91,'Recent Night',now()-interval '3 days',now()-interval '3 days'+interval '4 hours')
+       ON CONFLICT (id) DO NOTHING`);
+    const events = (await app.inject({ method: "GET", url: "/api/v1/admin/event-controllers/events", remoteAddress, headers: { authorization: `Bearer ${consoleToken}` } })).json();
+    expect(events.events.map((e: { name: string }) => e.name)).toContain("Recent Night");
+  });
   it("limits how fast one address may call", async () => {
     const limited = await (await import("./app.js")).buildApp();
     try {

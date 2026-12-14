@@ -74,6 +74,21 @@ export async function recordSessions(controllers: Controller[], now = new Date()
       tracked.map(c => new Date(c.logon_time!).toISOString()),
       tracked.map(c => plugin.has(`${c.cid}|${c.callsign}`)), now])).rows;
 
+  // Each one's name, as the feed has it now (migrations/025_controller_names.sql). A controller who
+  // has VATSIM show their CID in place of a name has nothing to store.
+  const named = [...new Map(tracked
+    .map(c => ({ cid: c.cid, name: (c.name ?? "").trim() }))
+    .filter(c => c.name && c.name !== String(c.cid))
+    .map(c => [c.cid, c])).values()];
+  if (named.length > 0) {
+    await pool.query(
+      `INSERT INTO controller_names (cid,name,updated_at)
+       SELECT cid,name,$3 FROM unnest($1::int[],$2::text[]) AS t(cid,name)
+       ON CONFLICT (cid) DO UPDATE SET name=EXCLUDED.name, updated_at=EXCLUDED.updated_at
+         WHERE controller_names.name IS DISTINCT FROM EXCLUDED.name OR controller_names.updated_at < EXCLUDED.updated_at - interval '1 hour'`,
+      [named.map(c => c.cid), named.map(c => c.name.slice(0, 120)), now]);
+  }
+
   const byCallsign = new Map(sessions.map(session => [session.callsign, session]));
 
   // Sectors: OzServer's own record for plugin users, what vatSys shows the others working.
