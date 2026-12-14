@@ -1397,6 +1397,39 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     expect((await call("GET", "/api/v1/admin/divisions", undefined, consoleToken)).json()).toHaveLength(3);
     await call("PUT", "/api/v1/admin/divisions/australia", { code: "PAC" }, consoleToken);
   });
+  it("keeps each tracked flight's TAS check for the console, the ones out by over two minutes first", async () => {
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+    const flight = (callsign: string, extra: Record<string, unknown>) => ({
+      callsign, waypoint: "TESAT", eto: at(10), status: "monitoring", rfl: 37000, altitude: 37000, tas: 450, ground_speed: 455, ...extra
+    });
+    const admin = (query = "") => app.inject({
+      method: "GET", url: `/api/v1/admin/tas${query}`, remoteAddress, headers: { authorization: `Bearer ${consoleToken}` }
+    });
+
+    expect((await post("/tas", primary, { flights: [{ callsign: "X" }] })).statusCode).toBe(422);
+    expect((await post("/tas", primary, { flights: [
+      flight("QFA1", { projected_delta_seconds: 30 }),
+      // Passed its last waypoint three minutes late.
+      flight("ANZ2", { projected_delta_seconds: 10, last: { waypoint: "SOSIB", eto: at(-20), ato: at(-17), delta_seconds: 180 } }),
+      // Heading for its next one 2.5 minutes early.
+      flight("VOZ3", { projected_delta_seconds: -150 }),
+      // Vectored: its projection does not count.
+      flight("JST4", { status: "vectored", leg_spoiled: "vectored", projected_delta_seconds: -400 })
+    ] })).statusCode).toBe(204);
+
+    expect((await app.inject({ method: "GET", url: "/api/v1/admin/tas", remoteAddress })).statusCode).toBe(401);
+    const read = (await admin("?server=live")).json();
+    expect(read.flag_seconds).toBe(120);
+    expect(read.flights.map((f: { callsign: string; flagged: boolean }) => `${f.callsign}:${f.flagged}`))
+      .toEqual(["ANZ2:true", "VOZ3:true", "JST4:false", "QFA1:false"]);
+    expect(read.flights[0]).toMatchObject({ delta_seconds: 180, tracked_by: primary.callsign, server: "live" });
+    expect((await admin("?server=sb1")).json().flights).toEqual([]);
+    expect((await admin("?server=moon")).statusCode).toBe(400);
+
+    // No longer tracked by this controller: gone with its next report.
+    expect((await post("/tas", primary, { flights: [flight("QFA1", {})] })).statusCode).toBe(204);
+    expect((await admin()).json().flights.map((f: { callsign: string }) => f.callsign)).toEqual(["QFA1"]);
+  });
   it("limits how fast one address may call", async () => {
     const limited = await (await import("./app.js")).buildApp();
     try {

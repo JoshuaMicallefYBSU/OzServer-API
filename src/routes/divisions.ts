@@ -162,7 +162,7 @@ export async function publicDivisionRoutes(app: FastifyInstance): Promise<void> 
 }
 
 // CONSOLE_TOKEN, as a bearer token; 404 without one configured, as the console's message routes.
-async function consoleAuth(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+export async function consoleAuth(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   if (!config.CONSOLE_TOKEN) return reply.code(404).send({ message: "Not found." });
   const header = request.headers.authorization;
   const presented = header?.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : undefined;

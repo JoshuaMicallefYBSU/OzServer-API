@@ -91,6 +91,8 @@ export async function runMaintenance(): Promise<void> {
     await client.query("DELETE FROM arrival_list_viewers WHERE last_seen_at < now()-interval '10 minutes'");
     // Counted only while seconds old (external-control.ts).
     await client.query("DELETE FROM network_controllers WHERE last_seen_at < now()-interval '10 minutes'");
+    // TAS checks no plugin has reported for a while: the flight landed, or nobody tracks it.
+    await client.query("DELETE FROM tas_checks WHERE updated_at < now()-interval '10 minutes'");
     // One row per callsign and CID that has ever called, read no further back than a day
     // (PLUGIN_SESSION_LOOKBACK_HOURS in external-control.ts). Nothing removed them before.
     await client.query("DELETE FROM plugin_clients WHERE last_seen_at < now()-interval '2 days'");

@@ -20,6 +20,7 @@ import { recordRoutes } from "./routes/records.js";
 import { serverRoutes } from "./routes/servers.js";
 import { publicSessionRoutes, sessionRoutes } from "./routes/sessions.js";
 import { adminDivisionRoutes, publicDivisionRoutes } from "./routes/divisions.js";
+import { adminTasRoutes, tasRoutes } from "./routes/tas.js";
 import { sectorRoutes } from "./routes/sectors.js";
 
 // When each plugin client's presence was last written - see the heartbeat hook below.
@@ -101,6 +102,8 @@ export async function buildApp() {
     await publicSessionRoutes(publicApi);
     // Token-gated (CONSOLE_TOKEN): the console's Divisions section, which sets each one's code.
     await adminDivisionRoutes(publicApi);
+    // Token-gated (CONSOLE_TOKEN): the console's TAS section.
+    await adminTasRoutes(publicApi);
   }, { prefix: "/api/v1" });
   await app.register(async pluginApi => {
     pluginApi.addHook("preHandler", pluginAuth);
@@ -172,6 +175,8 @@ export async function buildApp() {
     await flightRoutes(pluginApi);
     await arrivalRoutes(pluginApi);
     await networkRoutes(pluginApi);
+    // Each tracked flight's TAS check, from the tracking controller's plugin.
+    await tasRoutes(pluginApi);
     await protectedAtisRoutes(pluginApi);
     await protectedClientLogRoutes(pluginApi);
     await protectedMessageRoutes(pluginApi);
