@@ -1410,25 +1410,46 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     expect((await post("/tas", primary, { flights: [
       flight("QFA1", { projected_delta_seconds: 30 }),
       // Passed its last waypoint three minutes late.
-      flight("ANZ2", { projected_delta_seconds: 10, last: { waypoint: "SOSIB", eto: at(-20), ato: at(-17), delta_seconds: 180 } }),
+      // Its leg was planned at 20 minutes at 450 kt and took 23: 450 x 20/23 = 391, so 390 kt.
+      flight("ANZ2", { projected_delta_seconds: 10, last: { waypoint: "SOSIB", eto: at(-20), ato: at(-17), delta_seconds: 180, start: at(-40), tas: 450 } }),
       // Heading for its next one 2.5 minutes early.
       flight("VOZ3", { projected_delta_seconds: -150 }),
       // Vectored: its projection does not count.
       flight("JST4", { status: "vectored", leg_spoiled: "vectored", projected_delta_seconds: -400 })
-    ] })).statusCode).toBe(204);
+    ] })).statusCode).toBe(200);
 
     expect((await app.inject({ method: "GET", url: "/api/v1/admin/tas", remoteAddress })).statusCode).toBe(401);
     const read = (await admin("?server=live")).json();
     expect(read.flag_seconds).toBe(120);
     expect(read.flights.map((f: { callsign: string; flagged: boolean }) => `${f.callsign}:${f.flagged}`))
       .toEqual(["ANZ2:true", "VOZ3:true", "JST4:false", "QFA1:false"]);
-    expect(read.flights[0]).toMatchObject({ delta_seconds: 180, tracked_by: primary.callsign, server: "live" });
+    expect(read.flights[0]).toMatchObject({ delta_seconds: 180, recommended_tas: 390, tracked_by: primary.callsign, server: "live" });
+    // No leg start sent: no recommendation.
+    expect(read.flights[1]).toMatchObject({ callsign: "VOZ3", recommended_tas: null });
     expect((await admin("?server=sb1")).json().flights).toEqual([]);
     expect((await admin("?server=moon")).statusCode).toBe(400);
 
-    // No longer tracked by this controller: gone with its next report.
-    expect((await post("/tas", primary, { flights: [flight("QFA1", {})] })).statusCode).toBe(204);
+    // No longer tracked by this controller: gone from the console with its next report.
+    expect((await post("/tas", primary, { flights: [flight("QFA1", {})] })).json()).toEqual({ legs: [] });
     expect((await admin()).json().flights.map((f: { callsign: string }) => f.callsign)).toEqual(["QFA1"]);
+
+    // Picked up part way along a leg (a restart, a handoff): the leg timed so far is carried over,
+    // with its last result, and handed back to the plugin. A different waypoint carries nothing.
+    const waiting = (callsign: string, waypoint: string) =>
+      flight(callsign, { waypoint, eto: null, status: "waiting", projected_delta_seconds: null });
+    const carried = (await post("/tas", extender, { flights: [waiting("ANZ2", "TESAT"), waiting("JST4", "TESAT"), waiting("VOZ3", "OTHER")] })).json();
+    expect(carried.legs).toEqual([
+      { callsign: "ANZ2", waypoint: "TESAT", eto: expect.any(String), leg_start: null, leg_tas: null, leg_spoiled: null,
+        last: { waypoint: "SOSIB", eto: expect.any(String), ato: expect.any(String), delta_seconds: 180, start: expect.any(String), tas: 450 } },
+      { callsign: "JST4", waypoint: "TESAT", eto: expect.any(String), leg_start: null, leg_tas: null, leg_spoiled: "vectored", last: null }
+    ]);
+    const after = (await admin()).json().flights as Array<{ callsign: string; status: string; eto: string | null; tracked_by: string }>;
+    expect(after.map(f => `${f.callsign}:${f.status}:${f.eto ? "eto" : "-"}:${f.tracked_by}`)).toEqual([
+      `ANZ2:monitoring:eto:${extender.callsign}`,
+      `JST4:vectored:eto:${extender.callsign}`,
+      `QFA1:monitoring:eto:${primary.callsign}`,
+      `VOZ3:waiting:-:${extender.callsign}`
+    ]);
   });
   it("limits how fast one address may call", async () => {
     const limited = await (await import("./app.js")).buildApp();
