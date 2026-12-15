@@ -1402,7 +1402,9 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     expect(week.types).toEqual({ ADC: 0, TCU: 0, ENR: week.total.minutes });
     expect(week.most_tags).toMatchObject({ cid: 1000001, callsign: "XX-GRP_CTR", count: 1 });
     expect(week.peak_tags).toMatchObject({ cid: 1000001, count: 2 });
-    expect(week).toMatchObject({ tags_controlled: 1, handoffs: 1 });
+    // XX-GRP_CTR's two connections are one controller; XX-INA_CTR's overlaps them: two at once.
+    expect(week.peak_online.count).toBe(2);
+    expect(Date.parse(week.peak_online.at)).toBeGreaterThan(Date.now() - 86_400_000);
     expect(week.busiest_day.date).toMatch(/^\d{4}-\d\d-\d\d$/);
     // A week on, the longest of these is the one to beat.
     const ahead = (ms: number) => new Date(Date.now() + ms).toISOString();

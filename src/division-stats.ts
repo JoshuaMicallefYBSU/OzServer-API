@@ -169,11 +169,26 @@ export async function roundup(divisionName: string, period: Period, limit = 10) 
     // most held at one time: the connection with the most of each.
     most_tags: highlight(list, row => row.tags_controlled, names),
     peak_tags: highlight(list, row => row.peak_tags, names),
-    tags_controlled: list.reduce((sum, row) => sum + row.tags_controlled, 0),
-    handoffs: list.reduce((sum, row) => sum + row.handoffs_out, 0),
-    plugin_minutes: round(list.filter(row => row.plugin).reduce((sum, row) => sum + row.minutes_in, 0)),
-    busiest_day: busiestDay(list, period)
+    busiest_day: busiestDay(list, period),
+    peak_online: peakOnline(list, period)
   };
+}
+
+// The most controllers connected at once in the period, and when that was first reached: each
+// connection's start and end, in order, ends first where they meet, counting each CID once.
+function peakOnline(list: Row[], period: Period) {
+  const changes = list.flatMap(row => [
+    { at: Math.max(row.logon_at.getTime(), period.from.getTime()), cid: row.cid, delta: 1 },
+    { at: Math.min(row.last_seen_at.getTime(), period.to.getTime()), cid: row.cid, delta: -1 }
+  ]).sort((a, b) => a.at - b.at || a.delta - b.delta);
+  const open = new Map<number, number>();
+  let best: { count: number; at: Date } | null = null;
+  for (const change of changes) {
+    const count = (open.get(change.cid) ?? 0) + change.delta;
+    if (count > 0) open.set(change.cid, count); else open.delete(change.cid);
+    if (change.delta > 0 && open.size > (best?.count ?? 0)) best = { count: open.size, at: new Date(change.at) };
+  }
+  return best;
 }
 
 function highlight(list: Row[], score: (row: Row) => number, names: Map<number, string>) {
