@@ -10,6 +10,15 @@
 // Free of config and database imports so it can be unit tested on its own.
 
 const ASSET_NAME = "OzServerPlugin.dll";
+
+// The plugin's repository, before and after its move to the OzSystems organisation.
+//
+// Every plugin up to 0.4.2 downloads from the first address only, and turns down a release named
+// under the second. GitHub sends a request for the first on to the second, so a release found under
+// either is always offered under the first. That holds for as long as nothing else is created there:
+// see "Plugin updates" in the README.
+const INSTALLED_REPO = "JoshuaMicallefYBSU/OzServer-Plugin";
+const MOVED_REPO = "OzSystems/OzServer-Plugin";
 const REFRESH_MS = 5 * 60_000;
 // After a failed refresh. Short enough to recover promptly, long enough that an outage at GitHub is
 // not met with a request per caller.
@@ -50,6 +59,8 @@ export function compareVersions(left: Version, right: Version): number {
 const formatVersion = (version: Version): string =>
   (version[3] === 0 ? version.slice(0, 3) : version).join(".");
 
+const downloadPrefix = (repo: string): string => `https://github.com/${repo}/releases/download/`;
+
 // The newest published release that carries the plugin DLL, optionally capped at maxVersion.
 // Prereleases count: every release so far has been published as one. Drafts never do.
 export function selectRelease(
@@ -58,7 +69,9 @@ export function selectRelease(
 ): PluginRelease | null {
   if (!Array.isArray(releases)) return null;
   const ceiling = options.maxVersion ? parseVersion(options.maxVersion) : null;
-  const downloadPrefix = `https://github.com/${options.repo}/releases/download/`.toLowerCase();
+  const ours = [INSTALLED_REPO, MOVED_REPO].some(repo => repo.toLowerCase() === options.repo.toLowerCase());
+  // While the move is under way GitHub may name a file under either, whichever was asked for.
+  const accepted = (ours ? [INSTALLED_REPO, MOVED_REPO] : [options.repo]).map(downloadPrefix);
 
   let best: { version: Version; release: PluginRelease } | null = null;
   for (const entry of releases as Array<Record<string, unknown>>) {
@@ -71,8 +84,11 @@ export function selectRelease(
     const assets = Array.isArray(entry.assets) ? entry.assets as Array<Record<string, unknown>> : [];
     const asset = assets.find(candidate =>
       typeof candidate?.name === "string" && candidate.name.toLowerCase() === ASSET_NAME.toLowerCase());
-    const url = asset?.browser_download_url;
-    if (typeof url !== "string" || !url.toLowerCase().startsWith(downloadPrefix)) continue;
+    const listed = asset?.browser_download_url;
+    if (typeof listed !== "string") continue;
+    const prefix = accepted.find(candidate => listed.toLowerCase().startsWith(candidate.toLowerCase()));
+    if (!prefix) continue;
+    const url = ours ? downloadPrefix(INSTALLED_REPO) + listed.slice(prefix.length) : listed;
 
     const digest = typeof asset?.digest === "string" ? /^sha256:([0-9a-f]{64})$/i.exec(asset.digest) : null;
     best = {

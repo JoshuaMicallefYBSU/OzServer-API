@@ -325,6 +325,11 @@ GET /api/v1/plugin/release
 }
 ```
 
+`url` is always under `JoshuaMicallefYBSU/OzServer-Plugin`, even once the repository has moved to the
+OzSystems organisation: plugins up to 0.4.2 download from nowhere else, and GitHub forwards that address
+to the new one. **Never create or fork a repository at the old address** - that ends the forwarding for
+good, and those plugins stop updating.
+
 The answer is the newest published release of `PLUGIN_RELEASE_REPO` that has `OzServerPlugin.dll`
 attached, or `null` when there is none. The release list is read from GitHub at most once every
 five minutes, with a conditional request, and cached in memory — so publishing a GitHub release is

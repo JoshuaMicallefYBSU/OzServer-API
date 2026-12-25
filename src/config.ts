@@ -59,8 +59,9 @@ const schema = z.object({
   // log lines are, whatever this says.
   PERF_LOG_RETAIN_DAYS: z.coerce.number().min(1).default(14),
   // The GitHub repository (owner/name) whose releases GET /plugin/release offers to the plugin's
-  // updater. The plugin only downloads from its own repository, so pointing this elsewhere stops
-  // updates being offered rather than redirecting them.
+  // updater. Either address of the plugin's own repository will do, before or after its move to
+  // OzSystems (plugin-release.ts). The plugin downloads from nowhere else, so pointing this at any
+  // other stops updates rather than redirecting them.
   PLUGIN_RELEASE_REPO: z.string().trim().regex(/^[\w.-]+\/[\w.-]+$/).default("JoshuaMicallefYBSU/OzServer-Plugin"),
   // When set, no release newer than this version is offered - for holding a release back while a
   // problem with it is looked into. It cannot downgrade anyone: the plugin only installs a version

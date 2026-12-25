@@ -65,6 +65,20 @@ describe("selectRelease", () => {
     expect(selectRelease([elsewhere], { repo })).toBeNull();
   });
 
+  it("offers a release under the address installed plugins accept, whichever owner GitHub names", () => {
+    const installed = "JoshuaMicallefYBSU/OzServer-Plugin", moved = "OzSystems/OzServer-Plugin";
+    const url = (owner: string) => `https://github.com/${owner}/releases/download/v0.4.3/OzServerPlugin.dll`;
+    const listed = (owner: string) => [release("v0.4.3", { assets: [dll("v0.4.3", { browser_download_url: url(owner) })] })];
+    for (const asked of [installed, moved]) {
+      for (const named of [installed, moved]) {
+        expect(selectRelease(listed(named), { repo: asked })?.url).toBe(url(installed));
+      }
+      expect(selectRelease(listed("someone-else/OzServer-Plugin"), { repo: asked })).toBeNull();
+    }
+    // Neither stands in for a repository that is not the plugin's.
+    expect(selectRelease(listed(moved), { repo })).toBeNull();
+  });
+
   it("holds back anything newer than maxVersion", () => {
     const releases = [release("v0.1.10"), release("v0.1.9"), release("v0.1.8")];
     expect(selectRelease(releases, { repo, maxVersion: "0.1.9" })?.version).toBe("0.1.9");
