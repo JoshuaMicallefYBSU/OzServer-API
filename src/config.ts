@@ -62,7 +62,7 @@ const schema = z.object({
   // updater. Either address of the plugin's own repository will do, before or after its move to
   // OzSystems (plugin-release.ts). The plugin downloads from nowhere else, so pointing this at any
   // other stops updates rather than redirecting them.
-  PLUGIN_RELEASE_REPO: z.string().trim().regex(/^[\w.-]+\/[\w.-]+$/).default("JoshuaMicallefYBSU/OzServer-Plugin"),
+  PLUGIN_RELEASE_REPO: z.string().trim().regex(/^[\w.-]+\/[\w.-]+$/).default("OzSystems/OzServer-Plugin"),
   // When set, no release newer than this version is offered - for holding a release back while a
   // problem with it is looked into. It cannot downgrade anyone: the plugin only installs a version
   // higher than the one it is running. An empty value counts as unset.

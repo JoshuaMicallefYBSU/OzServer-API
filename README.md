@@ -7,12 +7,12 @@
 
 # OzServer API
 
-[![CI](https://github.com/JoshuaMicallefYBSU/OzServer-API/actions/workflows/ci.yml/badge.svg)](https://github.com/JoshuaMicallefYBSU/OzServer-API/actions/workflows/ci.yml)
+[![CI](https://github.com/OzSystems/OzServer-API/actions/workflows/ci.yml/badge.svg)](https://github.com/OzSystems/OzServer-API/actions/workflows/ci.yml)
 
 The backend for **OzServer** — shared sector ownership, flight data and ATIS for
 [vatSys](https://virtualairtrafficsystem.com/) controllers on VATSIM's Australia Pacific airspace.
 
-Controllers run the [OzServer plugin](https://github.com/JoshuaMicallefYBSU/OzServer-Plugin) inside
+Controllers run the [OzServer plugin](https://github.com/OzSystems/OzServer-Plugin) inside
 vatSys. This API is the single record of who holds which sector, which controller has authority over
 each flight, and what every airport's ATIS is broadcasting. It also serves the public live map on
 [ozserver.org](https://ozserver.org).
@@ -134,7 +134,7 @@ an invalid value stops the process rather than being guessed at.
 | `MESSAGE_RETAIN_DAYS` | `14` | Days a console message, with its receipts and replies, is kept after it expires |
 | `CLIENT_LOG_RETAIN_DAYS` | `7` | Days client log lines are kept |
 | `PERF_LOG_RETAIN_DAYS` | `14` | Days the plugin's `Perf` client log lines (memory use every 15 minutes) are kept; never fewer than `CLIENT_LOG_RETAIN_DAYS` |
-| `PLUGIN_RELEASE_REPO` | `JoshuaMicallefYBSU/OzServer-Plugin` | Repository whose releases are offered to the plugin's updater |
+| `PLUGIN_RELEASE_REPO` | `OzSystems/OzServer-Plugin` | Repository whose releases are offered to the plugin's updater |
 | `PLUGIN_RELEASE_MAX_VERSION` | unset | When set, no plugin release newer than this is offered |
 | `DISCORD_WEBHOOK_URL` | unset | When set, errors are relayed to this Discord webhook - see [Error reporting](#error-reporting) |
 | `DISCORD_LOG_CATEGORIES` | `Error` | Comma-separated plugin log categories relayed to Discord |
@@ -321,11 +321,11 @@ GET /api/v1/plugin/release
   "sha256": "bb641fa7ef8352de469f04938e05f75dd437980a93e9b64b128a0ea9b5135f57",
   "size": 308224,
   "published_at": "2026-11-11T10:28:16Z",
-  "notes_url": "https://github.com/JoshuaMicallefYBSU/OzServer-Plugin/releases/tag/v0.1.8"
+  "notes_url": "https://github.com/OzSystems/OzServer-Plugin/releases/tag/v0.1.8"
 }
 ```
 
-`url` is always under `JoshuaMicallefYBSU/OzServer-Plugin`, even once the repository has moved to the
+`url` is always under `JoshuaMicallefYBSU/OzServer-Plugin`, though the repository is now in the
 OzSystems organisation: plugins up to 0.4.2 download from nowhere else, and GitHub forwards that address
 to the new one. **Never create or fork a repository at the old address** - that ends the forwarding for
 good, and those plugins stop updating.
@@ -444,9 +444,9 @@ public issue.
 
 ## Related repositories
 
-- [OzServer-Plugin](https://github.com/JoshuaMicallefYBSU/OzServer-Plugin) — the vatSys plugin
+- [OzServer-Plugin](https://github.com/OzSystems/OzServer-Plugin) — the vatSys plugin
   controllers run.
-- [OzServer-Website](https://github.com/JoshuaMicallefYBSU/OzServer-Website) — ozserver.org and its
+- [OzServer-Website](https://github.com/OzSystems/OzServer-Website) — ozserver.org and its
   live map.
 
 ## Licence
