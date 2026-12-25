@@ -41,6 +41,11 @@ const STALE_MS = 2 * 60_000;
 let dataCache: { expires: number; value: VatsimData | null; fetchedAt: number } = { expires: 0, value: null, fetchedAt: 0 };
 let transceiverCache: { expires: number; value: TransceiverEntry[] } = { expires: 0, value: [] };
 
+// Where VATSIM says the feed is. It hardly ever moves, so it is asked for once a day, and again after
+// a fetch from it fails.
+const ADDRESS_MS = 24 * 60 * 60_000;
+let feedAddress: { expires: number; url: string } | null = null;
+
 async function getJson<T>(url: string): Promise<T | null> {
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
@@ -48,6 +53,14 @@ async function getJson<T>(url: string): Promise<T | null> {
   } catch {
     return null;
   }
+}
+
+async function vatsimFeedAddress(): Promise<string | null> {
+  if (feedAddress && feedAddress.expires > Date.now()) return feedAddress.url;
+  const status = await getJson<{ data?: { v3?: string[] } }>("https://status.vatsim.net/status.json");
+  const url = status?.data?.v3?.[0];
+  feedAddress = url ? { expires: Date.now() + ADDRESS_MS, url } : null;
+  return url ?? null;
 }
 
 // One fetch per feed at a time: callers arriving during a refresh wait on the same request, so a
@@ -63,9 +76,9 @@ function recentData(): VatsimData | null {
 export async function vatsimData(): Promise<VatsimData | null> {
   if (dataCache.expires > Date.now()) return dataCache.value;
   dataRefresh ??= (async () => {
-    const status = await getJson<{ data?: { v3?: string[] } }>("https://status.vatsim.net/status.json");
-    const url = status?.data?.v3?.[0];
+    const url = await vatsimFeedAddress();
     const value = url ? await getJson<VatsimData>(url) : null;
+    if (value === null) feedAddress = null;
     // A failed fetch keeps the last good feed while it is recent, and is retried no sooner than
     // the next window.
     dataCache = value !== null
