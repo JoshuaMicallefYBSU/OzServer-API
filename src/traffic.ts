@@ -48,7 +48,7 @@ export const ENDPOINTS: Record<string, EndpointInfo> = {
   "GET /api/v1/map/atis": map("ATIS on the map", "The current ATIS at each airport."),
   "GET /api/v1/map/controllers": map("Controllers on VATSIM", "Every controller connected to VATSIM in the regions covered, with or without the plugin. Also read by the homepage."),
   "GET /api/v1/map/sectors": map("Sectors being worked", "The sectors held now and by whom. Also read by the homepage."),
-  "GET /api/v1/map/sector-shapes": map("Sector boundaries", "The outline of every sector. Large, but only read when a page opens."),
+  "GET /api/v1/map/sector-shapes": map("Sector boundaries", "The outline of every sector. Read when a page opens, then kept by the browser."),
   "GET /api/v1/map/sector-regions": map("Which region each sector is in", "Sorts sectors into Australia, New Zealand and Mexico. Read by this console."),
   "GET /api/v1/servers": map("List of servers", "The names in the map's server menu: live VATSIM and the SweatBoxes."),
   "GET /api/v1/regions": map("List of regions", "The names on the map's and the records page's region buttons."),

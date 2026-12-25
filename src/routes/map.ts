@@ -5,6 +5,7 @@ import { pool } from "../db.js";
 import { atisSectionContent, atisTimestamp } from "../network-atis.js";
 import { externalHoldings } from "../external-control.js";
 import { REGIONS } from "../regions.js";
+import { acceptsBrotli, sectorShapes } from "../sector-shapes.js";
 import { afvTransceivers, latestVatsimData, VATSIM_FEED_INTERVAL_MS, vatsimData, vatsimDataPulledAt, type Pilot } from "../vatsim.js";
 
 const visibleTypes = ["TWR", "APP", "DEP", "CTR", "FSS"];
@@ -418,8 +419,9 @@ export async function mapRoutes(app: FastifyInstance): Promise<void> {
     const server = parseServer(request.query.server);
     if (!server) return reply.code(400).send({ message: "A valid ?server= query parameter is required." });
 
+    const { boundaries } = await sectorShapes(error => app.log.warn(error, "Could not compress the sector shapes."));
     const rows = (await pool.query(
-      `SELECT s.*,o.controller_cid,o.controller_callsign,o.last_seen_online_at FROM sectors s
+      `SELECT s.name,s.full_name,s.callsign,s.frequency,s.region,o.controller_cid,o.controller_callsign,o.last_seen_online_at FROM sectors s
        JOIN sector_ownerships o ON o.sector_id=s.id AND o.server=$2 WHERE s.type=ANY($1) ORDER BY s.name`,
       [visibleTypes, server])).rows;
 
@@ -427,12 +429,12 @@ export async function mapRoutes(app: FastifyInstance): Promise<void> {
     // marked external.
     const external = await externalHoldings(pool, server);
     const externalRows = external.holdings.size === 0 ? [] : (await pool.query(
-      "SELECT * FROM sectors WHERE name=ANY($1) AND type=ANY($2) ORDER BY name", [[...external.holdings.keys()], visibleTypes])).rows
+      "SELECT name,full_name,callsign,frequency,region FROM sectors WHERE name=ANY($1) AND type=ANY($2) ORDER BY name", [[...external.holdings.keys()], visibleTypes])).rows
       .map(row => {
         const holding = external.holdings.get(row.name)!;
         return {
           name: row.name, full_name: row.full_name, callsign: row.callsign, frequency: row.frequency,
-          boundary: row.boundary, region: row.region, owner: { cid: holding.cid, callsign: holding.callsign }, online: true, external: true
+          boundary: boundaries.get(row.name) ?? [], region: row.region, owner: { cid: holding.cid, callsign: holding.callsign }, online: true, external: true
         };
       });
 
@@ -443,13 +445,13 @@ export async function mapRoutes(app: FastifyInstance): Promise<void> {
       const online = new Set((await vatsimData())?.controllers?.map(controller => controller.callsign.toUpperCase()) ?? []);
       return [...rows.map(row => ({
         name: row.name, full_name: row.full_name, callsign: row.callsign, frequency: row.frequency,
-        boundary: row.boundary, region: row.region, owner: { cid: row.controller_cid, callsign: row.controller_callsign },
+        boundary: boundaries.get(row.name) ?? [], region: row.region, owner: { cid: row.controller_cid, callsign: row.controller_callsign },
         online: online.has(row.callsign?.toUpperCase())
       })), ...externalRows];
     }
     return [...rows.map(row => ({
       name: row.name, full_name: row.full_name, callsign: row.callsign, frequency: row.frequency,
-      boundary: row.boundary, region: row.region, owner: { cid: row.controller_cid, callsign: row.controller_callsign },
+      boundary: boundaries.get(row.name) ?? [], region: row.region, owner: { cid: row.controller_cid, callsign: row.controller_callsign },
       online: row.last_seen_online_at !== null
         && Date.now() - new Date(row.last_seen_online_at).getTime() < config.PRESENCE_TIMEOUT_SECONDS * 1000
     })), ...externalRows];
@@ -472,8 +474,21 @@ export async function mapRoutes(app: FastifyInstance): Promise<void> {
   // Every sector's static geometry, staffed or not - unlike /map/sectors, which returns owned
   // sectors only, with their owner and online status. Takes no ?server=: sectors are shared across
   // every server (see migrations/006_server_isolation.sql).
-  app.get("/map/sector-shapes", async () => (await pool.query(
-    "SELECT name,full_name,type,callsign,frequency,responsible_sectors,boundary,region FROM sectors ORDER BY name")).rows);
+  //
+  // The largest answer this API gives, and one that changes at most daily: sent compressed as far as
+  // it goes, and kept by the browser. An hour old at most, then checked against the ETag, which
+  // answers an unchanged copy with no body at all.
+  app.get("/map/sector-shapes", async (request, reply) => {
+    const shapes = await sectorShapes(error => app.log.warn(error, "Could not compress the sector shapes."));
+    reply.header("Cache-Control", "public, max-age=3600").header("ETag", `W/"${shapes.etag}"`).header("Vary", "Accept-Encoding");
+    // Contained rather than equal: a proxy that compresses an answer may add to its ETag.
+    if (request.headers["if-none-match"]?.includes(shapes.etag)) return reply.code(304).send();
+    reply.type("application/json; charset=utf-8");
+    if (shapes.brotli && acceptsBrotli(request.headers["accept-encoding"])) {
+      return reply.header("Content-Encoding", "br").send(shapes.brotli);
+    }
+    return reply.send(shapes.json);
+  });
 
   // The /live-map page's live picture in one call: who holds which sector, every controller with
   // the set they hold, and the requests between them. Geometry is left to /map/sector-shapes

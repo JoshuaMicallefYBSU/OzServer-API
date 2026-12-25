@@ -1,8 +1,9 @@
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { brotliDecompressSync } from "node:zlib";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // End-to-end tests of the routes against a real Postgres: the claim, transfer, resume and sweep
 // rules are almost entirely SQL plus the order things happen in.
@@ -1637,6 +1638,37 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
       expect((await limited.inject({ method: "GET", url: "/health" })).statusCode).toBe(200);
     } finally {
       await limited.close();
+    }
+  });
+
+  it("sends the sector shapes compact, compressed and once", async () => {
+    const boundary = [[{ lat: -30.123456789, lon: 150.987654321 }, { lat: -31, lon: 151 }, { lat: -32, lon: 150 }]];
+    const compact = [[{ lat: -30.1235, lon: 150.9877 }, { lat: -31, lon: 151 }, { lat: -32, lon: 150 }]];
+    const shapes = (headers: Record<string, string> = {}) =>
+      app.inject({ method: "GET", url: "/api/v1/map/sector-shapes", remoteAddress, headers });
+    const grp = (rows: Array<{ name: string; boundary: unknown }>) => rows.find(row => row.name === "GRP")!.boundary;
+    await shapes();
+    await db.query("UPDATE sectors SET boundary=$1::jsonb,updated_at=clock_timestamp() WHERE name='GRP'", [JSON.stringify(boundary)]);
+    try {
+      const plain = await shapes();
+      expect(grp(plain.json())).toEqual(compact);
+      expect(plain.headers["content-encoding"]).toBeUndefined();
+
+      const brotli = await vi.waitFor(async () => {
+        const answer = await shapes({ "accept-encoding": "gzip, br" });
+        expect(answer.headers["content-encoding"]).toBe("br");
+        return answer;
+      });
+      expect(JSON.parse(brotliDecompressSync(brotli.rawPayload).toString())).toEqual(plain.json());
+
+      const again = await shapes({ "if-none-match": String(plain.headers.etag) });
+      expect([again.statusCode, again.body]).toEqual([304, ""]);
+
+      await post("/sectors/GRP/claim", primary);
+      const held = await app.inject({ method: "GET", url: "/api/v1/map/sectors?server=live", remoteAddress });
+      expect(grp(held.json())).toEqual(compact);
+    } finally {
+      await db.query("UPDATE sectors SET boundary='[]',updated_at=clock_timestamp() WHERE name='GRP'");
     }
   });
 });
