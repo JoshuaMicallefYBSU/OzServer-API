@@ -201,7 +201,7 @@ answers `401`.
 | `GET /atis/:icao?server=` | The ATIS handover record for one airport |
 | `GET /plugin/release` | The plugin release to install — see [Plugin updates](#plugin-updates) |
 | `GET /map/sectors?server=` | Staffed sectors with their boundaries and owners |
-| `GET /map/sector-shapes` | Every sector's static geometry |
+| `GET /map/sector-shapes` | Every sector's static geometry, to four decimals. Sent as Brotli where accepted, cacheable for an hour, with an `ETag` |
 | `GET /map/ops?server=` | Ownership, controllers and pending requests in one read |
 | `GET /map/controllers?server=` | Controllers online and the position each is working |
 | `GET /map/aircraft?server=` · `GET /map/routes?server=` | Current flight records, and their routes. On live, a record no plugin has updated for 15 s is placed from the VATSIM datafeed (pulled every 15 s), marked with `datafeed_position_at` |
@@ -324,6 +324,11 @@ GET /api/v1/plugin/release
   "notes_url": "https://github.com/JoshuaMicallefYBSU/OzServer-Plugin/releases/tag/v0.1.8"
 }
 ```
+
+`url` is always under `JoshuaMicallefYBSU/OzServer-Plugin`, even once the repository has moved to the
+OzSystems organisation: plugins up to 0.4.2 download from nowhere else, and GitHub forwards that address
+to the new one. **Never create or fork a repository at the old address** - that ends the forwarding for
+good, and those plugins stop updating.
 
 The answer is the newest published release of `PLUGIN_RELEASE_REPO` that has `OzServerPlugin.dll`
 attached, or `null` when there is none. The release list is read from GitHub at most once every
