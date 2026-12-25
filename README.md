@@ -215,6 +215,7 @@ answers `401`.
 | `GET /controller-sessions?cid=` | One controller's connections, newest first: callsign, division, rating, plugin, sectors, tags controlled, peak tags, busiest hour and the events each overlapped. `SESSIONS_TOKEN` or `CONSOLE_TOKEN` required; called by the website's server for the signed-in CID, never a browser |
 | `GET /admin/divisions` · `PUT /admin/divisions/:region` | Each division and the code its public stats are under; changes a code (`{"code":"PAC"}`, 2-10 letters or digits, unique). `CONSOLE_TOKEN` required; called by the website's /console (Divisions) |
 | `POST /admin/divisions/:region/tokens` · `DELETE /admin/divisions/:region/tokens/:id` | Makes a division key (`{"label":"..."}`; the answer is the only time the key is sent) or revokes one. Listed, by label and first characters, with `GET /admin/divisions`. `CONSOLE_TOKEN` required |
+| `GET /admin/traffic?hours=` | Requests and bytes for each endpoint over the last hours (24 by default, 90 days at most), grouped and described in plain words ([`src/traffic.ts`](src/traffic.ts)). Bodies only, before Caddy compresses them. `CONSOLE_TOKEN` required; called by the website's /console (Traffic) |
 | `GET /health` (not under `/api/v1`) | Liveness and database connectivity |
 
 ### Event recordings

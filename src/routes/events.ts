@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { parseServer } from "../auth.js";
 import { config } from "../config.js";
 import { addClient, canAddClient, clientCount } from "../events.js";
+import { eventStreamKey, noteTraffic } from "../traffic.js";
 
 // Idle intermediaries drop a connection that sends nothing. A comment frame is ignored by every
 // SSE client but keeps the socket alive.
@@ -32,17 +33,24 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
       // (while curl sees a healthy stream).
       "Access-Control-Allow-Origin": config.WEBSITE_ORIGIN
     });
-    reply.raw.write(": connected\n\n");
+    // Counted as it is written: the stream stays open for hours, and has no length to read afterwards.
+    const endpoint = eventStreamKey(request);
+    noteTraffic(endpoint, { hits: 1 });
+    const write = (chunk: string) => {
+      reply.raw.write(chunk);
+      noteTraffic(endpoint, { bytesOut: Buffer.byteLength(chunk) });
+    };
+    write(": connected\n\n");
 
     const remove = addClient({
-      write: chunk => reply.raw.write(chunk),
+      write,
       end: () => reply.raw.end(),
       server,
       ip: request.ip
     });
     const heartbeat = setInterval(() => {
       try {
-        reply.raw.write(": ping\n\n");
+        write(": ping\n\n");
       } catch {
         // Socket already gone; the close handler below does the cleanup.
       }

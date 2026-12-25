@@ -7,6 +7,7 @@ import { startLiveStats } from "./live-stats.js";
 import { runMaintenance } from "./maintenance.js";
 import { startRecorder } from "./records.js";
 import { startSessionRecorder } from "./sessions.js";
+import { flushTraffic } from "./traffic.js";
 
 const app = await buildApp();
 // Never rejects, and retries for as long as the process lives (see events.ts): a database that is
@@ -17,6 +18,10 @@ const maintenanceTimer = setInterval(() => void runMaintenance().catch(error => 
   reportServerError("maintenance sweep", error);
 }), 60_000);
 maintenanceTimer.unref();
+// What each endpoint has been asked, for the website's /console. A failure loses nothing: it is kept
+// and written with the next minute's.
+const trafficTimer = setInterval(() => void flushTraffic().catch(error => app.log.warn(error, "Could not record API traffic.")), 60_000);
+trafficTimer.unref();
 discord.start();
 // Edits the live network stats into their Discord channel - a no-op unless DISCORD_LIVE_WEBHOOK_URL
 // is set.
@@ -34,6 +39,7 @@ const shutdown = async () => {
   // exit is ours rather than a SIGKILL.
   setTimeout(() => process.exit(0), 8_000).unref();
   clearInterval(maintenanceTimer);
+  clearInterval(trafficTimer);
   if (liveStatsTimer) clearInterval(liveStatsTimer);
   stopRecorder();
   stopSessionRecorder();
@@ -46,6 +52,7 @@ const shutdown = async () => {
   await app.close();
   // Whatever is still queued for Discord goes out before the process does.
   await discord.stop();
+  await flushTraffic().catch(() => undefined);
   await pool.end();
   process.exit(0);
 };

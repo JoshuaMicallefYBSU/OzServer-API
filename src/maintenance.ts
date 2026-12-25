@@ -4,6 +4,7 @@ import { transaction } from "./db.js";
 import { publish } from "./events.js";
 import { clearFlightsOf, reassignFreedSectors } from "./grouping.js";
 import { isWithinStartupGrace } from "./presence.js";
+import { TRAFFIC_RETAIN_DAYS } from "./routes/traffic.js";
 import { SERVERS, type Server } from "./auth.js";
 import type { ControllerIdentity } from "./types.js";
 
@@ -123,6 +124,7 @@ export async function runMaintenance(): Promise<void> {
         WHERE created_at < now()-($1*interval '1 day')
           AND (category <> 'Perf' OR created_at < now()-($2*interval '1 day'))`,
       [config.CLIENT_LOG_RETAIN_DAYS, config.PERF_LOG_RETAIN_DAYS]);
+    await client.query("DELETE FROM api_traffic WHERE hour < now()-($1*interval '1 day')", [TRAFFIC_RETAIN_DAYS]);
     await client.query("DELETE FROM resume_snapshots WHERE created_at < now()-($1*interval '1 minute')", [config.RESUME_WINDOW_MINUTES]);
     // Console messages, with their receipts and replies (ON DELETE CASCADE), once they have been
     // expired for MESSAGE_RETAIN_DAYS - long enough to read the answers afterwards.

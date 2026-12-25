@@ -1439,6 +1439,89 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     expect((await call("GET", "/api/v1/admin/divisions", undefined, consoleToken)).json()).toHaveLength(3);
     await call("PUT", "/api/v1/admin/divisions/australia", { code: "PAC" }, consoleToken);
   });
+  it("counts what each endpoint is asked and the data it moves, for the console, the most data first", async () => {
+    const { flushTraffic, noteTraffic } = await import("./traffic.js");
+    await flushTraffic();
+    await db.query("TRUNCATE api_traffic");
+    const read = async (query = "") => app.inject({
+      method: "GET", url: `/api/v1/admin/traffic${query}`, remoteAddress, headers: { authorization: `Bearer ${consoleToken}` }
+    });
+    type Group = { id: string; hits: number; bytes: number; endpoints: Array<{ endpoint: string; hits: number; bytes_in: number; bytes_out: number; bytes: number }> };
+    const group = (response: { json: () => { groups: Group[] } }, id: string) => response.json().groups.find(g => g.id === id)!;
+
+    expect((await app.inject({ method: "GET", url: "/api/v1/admin/traffic", remoteAddress })).statusCode).toBe(401);
+    expect((await read("?hours=0")).statusCode).toBe(400);
+    expect((await read("?hours=99999")).statusCode).toBe(400);
+    await flushTraffic();
+    await db.query("TRUNCATE api_traffic");
+
+    const ops = await app.inject({ method: "GET", url: "/api/v1/map/ops?server=live", remoteAddress });
+    const sync = [await get("/sectors/sync", primary), await get("/sectors/sync", primary)];
+    const flight = body(primary, { flights: [{ callsign: "QFA1", controlling_cid: null }] });
+    const batch = await app.inject({ method: "POST", url: "/api/v1/fdr/batch", payload: flight, remoteAddress });
+    // By the route, never the address: two flights are one line. A HEAD sends no body.
+    await get("/fdr/QFA1", primary);
+    await get("/fdr/QFA2", primary);
+    await app.inject({ method: "HEAD", url: "/health", remoteAddress });
+    await app.inject({ method: "GET", url: "/wp-login.php", remoteAddress });
+
+    const first = await read();
+    expect(first.statusCode).toBe(200);
+    expect(first.json().since).not.toBeNull();
+    expect(group(first, "map").endpoints).toEqual([expect.objectContaining({ endpoint: "GET /api/v1/map/ops", hits: 1, bytes_in: 0, bytes_out: ops.rawPayload.length })]);
+    const down = group(first, "to_plugin");
+    expect(down.endpoints.find(e => e.endpoint === "GET /api/v1/sectors/sync"))
+      .toMatchObject({ hits: 2, bytes_out: sync.reduce((n, r) => n + r.rawPayload.length, 0) });
+    expect(down.endpoints.find(e => e.endpoint === "GET /api/v1/fdr/:callsign")!.hits).toBe(2);
+    expect(down.bytes).toBe(down.endpoints.reduce((n, e) => n + e.bytes, 0));
+    expect(down.endpoints.map(e => e.bytes)).toEqual(down.endpoints.map(e => e.bytes).sort((a, b) => b - a));
+    expect(group(first, "from_plugin").endpoints).toEqual([expect.objectContaining({
+      endpoint: "POST /api/v1/fdr/batch", hits: 1, bytes_in: Buffer.byteLength(JSON.stringify(flight)), bytes_out: batch.rawPayload.length })]);
+    const rest = group(first, "other").endpoints;
+    expect(rest.find(e => e.endpoint === "GET /health")).toMatchObject({ hits: 1, bytes: 0 });
+    expect(rest.find(e => e.endpoint === "unknown")).toMatchObject({ hits: 1, label: "Addresses that don't exist" });
+
+    // Added to the same hour's row; an older one is only in a longer period; the oldest are cleared.
+    await app.inject({ method: "GET", url: "/api/v1/map/ops?server=live", remoteAddress });
+    await db.query(`INSERT INTO api_traffic (hour,endpoint,hits,bytes_out) VALUES
+      (now()-interval '3 days','GET /api/v1/map/ops',10,1), (now()-interval '91 days','GET /api/v1/map/ops',100,1)`);
+    expect(group(await read(), "map").hits).toBe(2);
+    expect(group(await read("?hours=168"), "map").hits).toBe(12);
+    await runMaintenance();
+    expect((await db.query("SELECT count(*)::int AS n FROM api_traffic WHERE hour < now()-interval '90 days'")).rows[0].n).toBe(0);
+
+    // What could not be written is kept, and written with the next.
+    await db.query("ALTER TABLE api_traffic RENAME TO api_traffic_away");
+    noteTraffic("GET /api/v1/map/routes", { hits: 3, bytesOut: 9 });
+    await expect(flushTraffic()).rejects.toThrow();
+    await db.query("ALTER TABLE api_traffic_away RENAME TO api_traffic");
+    expect(group(await read(), "map").endpoints.find(e => e.endpoint === "GET /api/v1/map/routes")).toMatchObject({ hits: 3, bytes: 9 });
+  });
+
+  it("counts the change signals apart for the map and the plugins", async () => {
+    const { flushTraffic } = await import("./traffic.js");
+    await flushTraffic();
+    await db.query("TRUNCATE api_traffic");
+    const address = await app.listen({ host: "127.0.0.1", port: 0 });
+    const open = async (headers: Record<string, string>) => {
+      const stop = new AbortController();
+      const response = await fetch(`${address}/api/v1/events?server=live`, { headers, signal: stop.signal });
+      await response.body!.getReader().read();
+      stop.abort();
+    };
+    await open({ origin: "https://ozserver.org" });
+    await open({});
+    await open({});
+    await new Promise(done => setTimeout(done, 200));
+    await flushTraffic();
+    const rows = (await db.query("SELECT endpoint,hits::int,bytes_out::int FROM api_traffic WHERE endpoint LIKE '%/events%' ORDER BY endpoint")).rows;
+    const greeting = ": connected\n\n".length;
+    expect(rows).toEqual([
+      { endpoint: "GET /api/v1/events (plugin)", hits: 2, bytes_out: 2 * greeting },
+      { endpoint: "GET /api/v1/events (website)", hits: 1, bytes_out: greeting }
+    ]);
+  });
+
   it("keeps each tracked flight's TAS check for the console, the ones out by over two minutes first", async () => {
     const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
     const flight = (callsign: string, extra: Record<string, unknown>) => ({
