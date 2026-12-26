@@ -10,12 +10,24 @@ import { SERVERS, type Server } from "./auth.js";
 // "messages": a console message was sent or withdrawn (routes/messages.ts). Subscribers that do not
 // know a name ignore it - the map does, and so does a plugin older than the message system.
 // "arrivals": an Arrival List was reordered, or opened or closed somewhere (routes/arrivals.ts).
-const EVENT_TYPES = ["sectors", "fdr", "atis", "messages", "arrivals"] as const;
-export type OzEvent = { type: typeof EVENT_TYPES[number]; server: Server };
+// "positions": aircraft moved, and nothing else (flight-signals.ts). Only for a client that asks.
+const EVENT_TYPES = ["sectors", "fdr", "positions", "atis", "messages", "arrivals"] as const;
+// repeat: the last "fdr" over again, for clients that may have ignored it (flight-signals.ts).
+export type OzEvent = { type: typeof EVENT_TYPES[number]; server: Server; repeat?: true };
+
+// What a client says it is, with ?view= as it opens the stream. "map" is told when aircraft move;
+// "plugin" is not, and needs no repeats. One that says nothing is a plugin or a map from before
+// this parameter.
+export type EventView = "map" | "plugin" | null;
+
+export function wants(view: EventView, event: OzEvent): boolean {
+  if (event.type === "positions") return view === "map";
+  return !event.repeat || view === null;
+}
 
 const CHANNEL = "ozserver_events";
 
-type Client = { write: (chunk: string) => void; end: () => void; server: Server; ip: string };
+type Client = { write: (chunk: string) => void; end: () => void; server: Server; ip: string; view: EventView };
 const clients = new Set<Client>();
 
 // A stream holds a socket and a heartbeat timer for as long as it stays open, and the endpoint is
@@ -71,7 +83,7 @@ export function announceRestart(): void {
 function fanOut(event: OzEvent): void {
   const frame = `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
   for (const client of clients) {
-    if (client.server !== event.server) continue;
+    if (client.server !== event.server || !wants(client.view, event)) continue;
     try {
       client.write(frame);
     } catch {

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { z } from "zod";
@@ -628,7 +628,17 @@ async function handOverPosition(
 }
 
 export async function sectorRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/sectors/sync", async request => syncPayload(pool, request.controller));
+  // Read by every plugin every 3 seconds, and nearly always the same as the last time. The ETag is
+  // of the answer itself, so a plugin that sends back the one it has is told so in place of the whole
+  // answer. Asking is still its heartbeat (app.ts), whatever the answer.
+  app.get("/sectors/sync", async (request, reply) => {
+    const json = JSON.stringify(await syncPayload(pool, request.controller));
+    const tag = createHash("sha256").update(json).digest("hex").slice(0, 32);
+    reply.header("ETag", `W/"${tag}"`).header("Cache-Control", "no-cache");
+    // Contained rather than equal: Caddy adds to the ETag of an answer it compresses.
+    if (request.headers["if-none-match"]?.includes(tag)) return reply.code(304).send();
+    return reply.type("application/json; charset=utf-8").send(json);
+  });
   app.get("/sectors/mine", async request => (await syncPayload(pool, request.controller)).mine);
   app.get("/sectors/controlled", async request => (await syncPayload(pool, request.controller)).controlled);
   app.get("/sector-requests", async request => requestsPayload(pool, request.controller));

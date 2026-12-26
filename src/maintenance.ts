@@ -2,6 +2,7 @@ import { config } from "./config.js";
 import { writeDiagnosticLog } from "./diagnostics.js";
 import { transaction } from "./db.js";
 import { publish } from "./events.js";
+import { flightsChanged } from "./flight-signals.js";
 import { clearFlightsOf, reassignFreedSectors } from "./grouping.js";
 import { isWithinStartupGrace } from "./presence.js";
 import { TRAFFIC_RETAIN_DAYS } from "./routes/traffic.js";
@@ -137,7 +138,11 @@ export async function runMaintenance(): Promise<void> {
   // The sweep frees sectors without a request having been made, so nothing else announces it.
   // Published once per server affected: one pass can release sectors on several servers, and a
   // subscriber watches only one.
-  for (const server of affected.sectors) await publish({ type: "sectors", server });
+  for (const server of affected.sectors) {
+    await publish({ type: "sectors", server });
+    // And their tags, which have gone to nobody.
+    flightsChanged(server);
+  }
   // An ATIS that aged out - live network only, the only place one is published (routes/atis.ts).
   if (affected.atis) await publish({ type: "atis", server: "live" });
 }

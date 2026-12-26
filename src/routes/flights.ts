@@ -2,8 +2,12 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { hadAuthorityRecently, noteAuthorityLeft } from "../authority.js";
 import { config } from "../config.js";
+import { departureAuthorities, type SectorOwner } from "../departure-authority.js";
+import { readFlightList, sharedFlightLists } from "../flight-list.js";
+import { changesLabel, flightsChanged, flightsMoved } from "../flight-signals.js";
 import { writeDiagnosticLog } from "../diagnostics.js";
 import { pool, transaction } from "../db.js";
+import { acceptsGzip } from "../encoding.js";
 import { isWithinStartupGrace } from "../presence.js";
 import type { ControllerIdentity } from "../types.js";
 
@@ -17,20 +21,6 @@ const flightSchema = z.object({
   // and what an untracked push is recognised by (see reportsUntracked).
   authority_sector: z.string().max(32).nullable().optional()
 }).passthrough();
-
-// What GET /fdr/sync?view=state leaves out of each record: the flight plan as filed, its route,
-// and the parts of the position only the map draws. A list of what to drop rather than what to
-// keep, so a field added to the push later is served until somebody decides it is bulk. Whatever
-// the plugin's poll reads must stay off it - LabelStateMirror and FdrResumeActivation in the
-// plugin: the controller, state, cleared level, scratchpad and global ops, deviations, SSR code,
-// ETD/ATD, authority sector, lat/lon, ground speed and on_ground.
-const STATE_VIEW_OMITS = [
-  "route_points", "route_next_index", "route", "sid_star_string", "runway_string", "departure_runway",
-  "remarks", "flight_rules", "aircraft_type", "aircraft_wake", "aircraft_equip", "aircraft_surv_equip",
-  "aircraft_count", "dep_airport", "des_airport", "dep_lat", "dep_lon", "des_lat", "des_lon",
-  "rfl", "tas", "eta", "eet_minutes", "text_only", "receive_only",
-  "altitude", "heading", "vertical_rate", "surveillance"
-];
 
 function hasOwn(value: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(value, key);
@@ -66,7 +56,17 @@ function mergeRouteTimes(pushed: unknown[], previous: unknown, stated: boolean):
 }
 
 async function upsert(flights: Array<z.infer<typeof flightSchema>>, identity: ControllerIdentity) {
+  const { results, noticeable } = await store(flights, identity);
+  // Committed by now, so whoever this prompts to read again is answered with it.
+  if (noticeable) flightsChanged(identity.server);
+  if (results.some(result => result.updated)) flightsMoved(identity.server);
+  return results;
+}
+
+// noticeable: a controller would see the difference, rather than only an aircraft having moved.
+async function store(flights: Array<z.infer<typeof flightSchema>>, identity: ControllerIdentity) {
   return transaction(async client => {
+    let noticeable = false;
     const cidsWithSectors = new Set((await client.query("SELECT DISTINCT controller_cid FROM sector_ownerships WHERE server=$1", [identity.server])).rows.map(row => row.controller_cid));
     // Controllers whose client is still calling in (the heartbeat in app.ts). Everyone counts as
     // present just after this server starts, before anybody has had a chance to call.
@@ -208,6 +208,9 @@ async function upsert(flights: Array<z.infer<typeof flightSchema>>, identity: Co
          current_sector=excluded.current_sector,data=flight_data_records.data || excluded.data,last_seen_at=now()`,
         [callsign, storedCid, storedCallsign, current_sector, JSON.stringify(data), identity.server]);
 
+      // Who has it: the tag owner on record, or the controller without the plugin vatSys shows tracking it.
+      departureAuthorities.observe(identity.server, callsign, (data.atd ?? previousData.atd) != null, storedCallsign ?? (trackedBy || null));
+
       if (existing?.controlling_cid && existing.controlling_cid !== storedCid)
         noteAuthorityLeft(identity.server, callsign, existing.controlling_cid);
 
@@ -216,6 +219,8 @@ async function upsert(flights: Array<z.infer<typeof flightSchema>>, identity: Co
         || existing.controlling_callsign !== storedCallsign
         || existing.current_sector !== current_sector
         || previousState !== nextState;
+
+      if (changed || changesLabel(data, previousData)) noticeable = true;
 
       if (changed) {
         await writeDiagnosticLog(client, identity, "ServerFDR", `Updated ${callsign} FDR authority/state`, {
@@ -238,11 +243,41 @@ async function upsert(flights: Array<z.infer<typeof flightSchema>>, identity: Co
       }
       results.push({ callsign, updated: true });
     }
-    return results;
+    return { results, noticeable };
   });
 }
 
+const departuresSchema = z.object({
+  flights: z.array(z.object({
+    callsign: z.string().trim().min(1).max(20),
+    sector: z.string().trim().min(1).max(32),
+    source: z.enum(["strip", "rules"])
+  })).max(500)
+});
+
 export async function flightRoutes(app: FastifyInstance): Promise<void> {
+  // Who each departure goes to as it takes off - see departure-authority.ts. Called every 10 seconds
+  // by every plugin, with an empty list when it has none to report: calling is also what says this
+  // controller's own client will act on the answer.
+  app.post("/fdr/departures", async (request, reply) => {
+    const parsed = departuresSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(422).send({ message: "Invalid departures.", errors: parsed.error.flatten() });
+    const { server, cid } = request.controller;
+    departureAuthorities.report(server, cid, parsed.data.flights);
+
+    const sectors = departureAuthorities.sectors(server);
+    const owners = new Map<string, SectorOwner>();
+    if (sectors.length > 0) {
+      const rows = (await pool.query<{ name: string; controller_cid: number; controller_callsign: string; held: number }>(
+        `SELECT s.name,o.controller_cid,o.controller_callsign,extract(epoch FROM now()-o.updated_at)::int AS held FROM sectors s JOIN sector_ownerships o ON o.sector_id=s.id
+          WHERE o.server=$1 AND s.name=ANY($2)`, [server, sectors])).rows;
+      for (const row of rows) owners.set(row.name, { cid: row.controller_cid, callsign: row.controller_callsign, held_seconds: row.held });
+    }
+    const departures = departureAuthorities.settle(server, owners);
+    for (const event of departureAuthorities.takeEvents(server))
+      await writeDiagnosticLog(pool, request.controller, "Departure", event.message, event.context);
+    return { departures };
+  });
   app.post("/fdr", async (request, reply) => {
     const parsed = flightSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(422).send({ message: "Invalid flight data.", errors: parsed.error.flatten() });
@@ -260,16 +295,18 @@ export async function flightRoutes(app: FastifyInstance): Promise<void> {
   // what to activate on reconnect, and the map reads routes from /map/routes. `data - $2` drops
   // the keys in Postgres. GET /fdr/:callsign still returns everything.
   //
-  // ?view=state leaves the flight plan out as well (STATE_VIEW_OMITS): what is left is who holds
+  // ?view=state leaves the flight plan out as well (STATE_VIEW_OMITS, flight-list.ts): what is left is who holds
   // each flight, its label and where it is, which is all that poll reads. The rest is most of
   // each record, fetched by every connected plugin every few seconds and read by none of them.
   // Without the parameter the answer is as it always was, for plugins released before it.
-  app.get<{ Querystring: { view?: string } }>("/fdr/sync", async request => (await pool.query(
-    `SELECT callsign,controlling_cid,controlling_callsign,current_sector,last_seen_at,data - $2::text[] AS data
-       FROM flight_data_records WHERE server=$1 ORDER BY callsign`,
-    [request.controller.server, request.query.view === "state" ? STATE_VIEW_OMITS : ["route_points"]])).rows.map(row => ({ ...row.data, callsign: row.callsign,
-         controlling_cid: row.controlling_cid, controlling_callsign: row.controlling_callsign,
-         current_sector: row.current_sector, last_seen_at: row.last_seen_at })));
+  app.get<{ Querystring: { view?: string } }>("/fdr/sync", async (request, reply) => {
+    if (request.query.view !== "state") return readFlightList(request.controller.server, ["route_points"]);
+    const list = await sharedFlightLists.get(request.controller.server);
+    reply.type("application/json; charset=utf-8").header("Vary", "Accept-Encoding");
+    // Compressed here, once for everybody, rather than by Caddy for each of them.
+    if (acceptsGzip(request.headers["accept-encoding"])) return reply.header("Content-Encoding", "gzip").send(await list.gzipped());
+    return reply.send(list.json);
+  });
   // The controller who owns a flight cancelled its FDR in vatSys (Finish, or Cancel in the flight
   // plan window): the record is deleted outright rather than left to age out. A pilot who simply
   // disconnects is not this - the plugin never calls it then, and the record stays for
@@ -324,6 +361,7 @@ export async function flightRoutes(app: FastifyInstance): Promise<void> {
       });
       return { code: 200, body: { callsign, deleted: true } };
     });
+    if (outcome.code === 200) flightsChanged(request.controller.server);
     return reply.code(outcome.code).send(outcome.body);
   });
 

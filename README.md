@@ -165,7 +165,7 @@ answers `401`.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /sectors/sync` | Everything a client needs in one read: sectors owned, sectors held by others, and pending requests |
+| `GET /sectors/sync` | Everything a client needs in one read: sectors owned, sectors held by others, and pending requests. Send the answer's `ETag` back as `If-None-Match` for an empty `304` when nothing has changed |
 | `GET /sectors/mine` · `GET /sectors/controlled` · `GET /sector-requests` | The three parts of `/sectors/sync` on their own |
 | `POST /sectors/:name/claim` | Claim a sector and its group; `409` with the conflicts when another controller holds part of it. A dropped controller's sectors are conflicts too (`owner.dropped`, with `released_at`) unless the body has `take_dropped: true`. So are sectors worked by a controller without the plugin (`owner.external`) unless it has `take_external: true` |
 | `POST /sectors/:name/release` | Release a sector |
@@ -176,8 +176,9 @@ answers `401`.
 | `POST /sector-requests/:id/accept` · `/reject` · `/cancel` | Answer or withdraw one request |
 | `POST /sector-requests/accept-batch` · `/reject-batch` | Answer several requests at once |
 | `POST /sector-requests/:id/acknowledge-rejection` | Confirm a rejection was shown to the requester |
-| `POST /fdr` · `POST /fdr/batch` | Upsert flight records (up to 500 per batch); each result reports whether the push was accepted |
-| `GET /fdr/sync` | Every current flight record, without routes. `?view=state` also leaves out the flight plan: who holds each flight, its label and its position only |
+| `POST /fdr` · `POST /fdr/batch` | Upsert flight records (up to 500 per batch); each result reports whether the push was accepted. Any body a plugin sends may be compressed, with `Content-Encoding: gzip` |
+| `POST /fdr/departures` | The sector each departure not yet airborne should go to, as this plugin works it out; answers the one settled on for every flight whose next controller's plugin is calling this too - see `src/departure-authority.ts` |
+| `GET /fdr/sync` | Every current flight record, without routes. `?view=state` also leaves out the flight plan: who holds each flight, its label and its position only. That view is built once for everybody, shared for up to a second, and sent gzipped to a client that accepts it |
 | `GET /fdr/:callsign` | One flight record in full |
 | `GET /arrivals/:ades` | An airport's Arrival List: every departed flight record inbound to it with its landing time, type and global ops, in sequence order; how many controllers have it open and who; whether its FMP is online, and whether the caller may reorder |
 | `POST /arrivals/:ades/sequence` | Move a flight in the sequence (`seq_index`, -1 to unsequence); anyone may unless the airport's FMP (`CB_FMP` for YSCB) is online, then only the FMP (403 otherwise) |
@@ -260,6 +261,11 @@ A key opens its own division's figures and no other's (`401` otherwise).
 event: sectors
 data: {"type":"sectors","server":"live"}
 ```
+
+`fdr` means something a controller would notice changed: who has a flight, its state or its label. Aircraft
+only moving is `positions`, sent to a client that opens the stream with `&view=map`. The plugin opens it
+with `&view=plugin`; one that names no view is an older plugin, and is sent each `fdr` signal once more a
+few seconds later, in case it ignored the first ([`src/flight-signals.ts`](src/flight-signals.ts)).
 
 The stream carries no state and needs no identity, so the plugin and a browser share it. A comment
 frame every 20 seconds keeps idle connections open. Streams are capped per address and in total; a
