@@ -4,8 +4,10 @@ import { config } from "./config.js";
 import { reportServerError } from "./alerts.js";
 import { pluginAuth } from "./auth.js";
 import { pool } from "./db.js";
+import { gunzipBody } from "./encoding.js";
 import { publish } from "./events.js";
 import { invalidateExternalHoldings } from "./external-control.js";
+import { flightsChanged } from "./flight-signals.js";
 import { notePluginRequest } from "./presence.js";
 import { arrivalRoutes } from "./routes/arrivals.js";
 import { protectedClientLogRoutes, publicClientLogRoutes } from "./routes/client-logs.js";
@@ -116,6 +118,13 @@ export async function buildApp() {
     await adminEventControllerRoutes(publicApi);
   }, { prefix: "/api/v1" });
   await app.register(async pluginApi => {
+    // Flight updates are most of what plugins send, and compress to a fifth or less. Each answer says
+    // that a compressed body is understood here, and the plugin sends one only once it has been told.
+    pluginApi.addHook("preParsing", gunzipBody);
+    pluginApi.addHook("onSend", async (request, reply, payload) => {
+      if (request.method === "POST") reply.header("Accept-Encoding", "gzip");
+      return payload;
+    });
     pluginApi.addHook("preHandler", pluginAuth);
     // The presence heartbeat: every authenticated call refreshes last_seen_online_at on the
     // caller's ownership rows, which is what the disconnect sweep (maintenance.ts) and claimGroup's
@@ -171,8 +180,12 @@ export async function buildApp() {
         // be holding: the syncs this signal prompts must not be answered from before it.
         invalidateExternalHoldings(server);
         await publish({ type: "sectors", server });
+        // Sectors take the tags in them along.
+        flightsChanged(server);
       } else if (route.startsWith("/api/v1/fdr")) {
-        await publish({ type: "fdr", server });
+        // Announced by the routes themselves, which know whether anything worth it changed
+        // (flight-signals.ts).
+        return;
       } else if (route.startsWith("/api/v1/atis")) {
         await publish({ type: "atis", server });
       } else if (route.startsWith("/api/v1/client-logs")) {

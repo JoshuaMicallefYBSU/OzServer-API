@@ -9,8 +9,9 @@ import { eventStreamKey, noteTraffic } from "../traffic.js";
 const HEARTBEAT_MS = 20_000;
 
 export async function eventRoutes(app: FastifyInstance): Promise<void> {
-  app.get<{ Querystring: { server?: string } }>("/events", (request, reply) => {
+  app.get<{ Querystring: { server?: string; view?: string } }>("/events", (request, reply) => {
     const server = parseServer(request.query.server);
+    const view = request.query.view === "map" || request.query.view === "plugin" ? request.query.view : null;
     if (!server) return reply.code(400).send({ message: "A valid ?server= query parameter is required." });
 
     // See canAddClient. A subscriber that is turned away keeps working off its fallback poll, so
@@ -46,7 +47,8 @@ export async function eventRoutes(app: FastifyInstance): Promise<void> {
       write,
       end: () => reply.raw.end(),
       server,
-      ip: request.ip
+      ip: request.ip,
+      view
     });
     const heartbeat = setInterval(() => {
       try {

@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { brotliDecompressSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -108,6 +108,31 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
     testNumber++;
     remoteAddress = `10.0.${Math.floor(testNumber / 250)}.${(testNumber % 250) + 1}`;
     await db.query("TRUNCATE sector_ownerships, sector_requests, flight_data_records, client_logs, resume_snapshots, network_atis, atis_broadcasts, arrival_sequences, arrival_list_viewers");
+  });
+
+  it("answers an unchanged sector check with nothing, and still counts it as being there", async () => {
+    await post("/sectors/GRP/claim", primary);
+    const check = (tag?: string) => app.inject({
+      method: "GET", remoteAddress, headers: tag ? { "if-none-match": tag } : {},
+      url: `/api/v1/sectors/sync?controller_cid=${primary.cid}&controller_callsign=${primary.callsign}&server=live`
+    });
+    // The first calls put this client on the list of those running the plugin, which is in the answer.
+    await check();
+    const first = await check();
+    const tag = String(first.headers.etag);
+    expect(first.json().mine.length).toBeGreaterThan(0);
+
+    await db.query("UPDATE sector_ownerships SET last_seen_online_at=now()-interval '90 seconds'");
+    // As Caddy hands it back after compressing the answer.
+    const same = await check(tag.replace(/"$/, '-gzip"'));
+    expect(same.statusCode).toBe(304);
+    expect(same.rawPayload.length).toBe(0);
+    expect((await db.query("SELECT bool_and(last_seen_online_at > now()-interval '5 seconds') AS fresh FROM sector_ownerships")).rows[0].fresh).toBe(true);
+
+    await post("/sectors/INA/release", primary);
+    const changed = await check(tag);
+    expect(changed.statusCode).toBe(200);
+    expect(changed.headers.etag).not.toBe(tag);
   });
 
   it("rejects a request with no controller identity", async () => {
@@ -345,6 +370,27 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
 
     const kept = (await db.query("SELECT message FROM client_logs ORDER BY created_at DESC")).rows.map(row => row.message);
     expect(kept.sort()).toEqual(["other an hour ago", "other six days ago", "perf an hour ago", "perf nine days ago", "perf thirteen days ago"]);
+  });
+
+  it("settles who a departure goes to, once their own plugin is calling", async () => {
+    await post("/sectors/FAR/claim", extender);
+    const flights = [{ callsign: "QFA1", sector: "FAR", source: "rules" }];
+    expect((await post("/fdr/departures", third, { flights })).json()).toEqual({ departures: [] });
+    const answer = { departures: [{ callsign: "QFA1", sector: "FAR", controller_callsign: extender.callsign }] };
+    expect((await post("/fdr/departures", extender, { flights: [] })).json()).toEqual(answer);
+    expect((await post("/fdr/departures", third, { flights })).json()).toEqual(answer);
+    expect((await post("/fdr/departures", third, { flights: [{ callsign: "QFA1" }] })).statusCode).toBe(422);
+
+    // It departs, its controller takes it, and the log says so.
+    const push = { callsign: "QFA1", current_sector: "FAR", authority_sector: "FAR", atd: "2026-12-26T00:00:00Z" };
+    await post("/fdr/batch", extender, { flights: [{ ...push, state: "STATE_HANDOVER_FIRST", controlling_cid: null, controlling_callsign: null }] });
+    await post("/fdr/batch", extender, { flights: [{ ...push, state: "STATE_CONTROLLED", controlling_cid: extender.cid, controlling_callsign: extender.callsign }] });
+    await post("/fdr/departures", third, { flights: [] });
+    const logged = (await db.query("SELECT context FROM client_logs WHERE category='Departure' ORDER BY id")).rows.map(row => row.context);
+    expect(logged).toMatchObject([
+      { action: "departure_left", reason: "not_taking_part" },
+      { action: "departure_settled", controller: extender.callsign },
+      { action: "departure_outcome", result: "as_settled", tracked_by: extender.callsign }]);
   });
 
   it("drops a request nobody is waiting on any more, at the sweep", async () => {
@@ -585,6 +631,69 @@ describe.skipIf(!databaseUrl)("API against Postgres", () => {
 
       expect(JSON.stringify(slim).length).toBeLessThan(JSON.stringify(full).length * 0.6);
     });
+
+    it("shares one flight list, compressed for those who ask, and never one from before a change", async () => {
+      const url = `/api/v1/fdr/sync?controller_cid=${extender.cid}&controller_callsign=${extender.callsign}&server=live&view=state`;
+      const read = (headers: Record<string, string> = {}) => app.inject({ method: "GET", url, remoteAddress, headers });
+      await post("/fdr/batch", extender, flight({ label_op_data: "ONE", controlling_cid: extender.cid, controlling_callsign: extender.callsign }));
+
+      const plain = await read();
+      const packed = await read({ "accept-encoding": "gzip, deflate" });
+      expect(plain.headers["content-encoding"]).toBeUndefined();
+      expect(packed.headers["content-encoding"]).toBe("gzip");
+      expect(packed.headers.vary).toContain("Accept-Encoding");
+      expect(gunzipSync(packed.rawPayload).toString()).toBe(plain.body);
+      expect(plain.json()[0].label_op_data).toBe("ONE");
+
+      // Straight after each kind of change, well inside the second the list is shared for.
+      await post("/fdr/batch", extender, flight({ label_op_data: "TWO", controlling_cid: extender.cid, controlling_callsign: extender.callsign }));
+      expect((await read()).json()[0].label_op_data).toBe("TWO");
+      expect((await post("/fdr/QFA1/cancel", extender)).statusCode).toBe(200);
+      expect((await read()).json()).toEqual([]);
+    });
+
+    it("takes a compressed batch, and says that it does", async () => {
+      const payload = gzipSync(JSON.stringify(body(extender, flight({ label_op_data: "PACKED" }))));
+      const response = await app.inject({
+        method: "POST", url: "/api/v1/fdr/batch", payload, remoteAddress,
+        headers: { "content-type": "application/json", "content-encoding": "gzip" }
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["accept-encoding"]).toBe("gzip");
+      expect((await get("/fdr/QFA1", extender)).json().label_op_data).toBe("PACKED");
+    });
+
+    it("announces a changed label, and tells only the map when an aircraft has just moved", async () => {
+      const { addClient, startEventListener, stopEventListener } = await import("./events.js");
+      await startEventListener({ error: () => undefined });
+      const heard: Record<string, string[]> = { map: [], plugin: [], older: [] };
+      const listen = (name: string, view: "map" | "plugin" | null) => addClient({
+        server: "live", ip: name, view, end: () => undefined,
+        write: chunk => { heard[name]!.push(/event: (\w+)/.exec(chunk)![1]! + (chunk.includes('"repeat":true') ? " again" : "")); }
+      });
+      const stop = [listen("map", "map"), listen("plugin", "plugin"), listen("older", null)];
+      const wait = (ms: number) => new Promise(done => setTimeout(done, ms));
+      try {
+        await post("/fdr/batch", extender, flight({ label_op_data: "A", lat: -33, lon: 151 }));
+        // Past the gap between signals, and the repeat.
+        await wait(7_000);
+        for (const name of Object.keys(heard)) heard[name] = [];
+
+        await post("/fdr/batch", extender, flight({ label_op_data: "A", lat: -34, lon: 150 }));
+        await wait(300);
+        expect(heard).toEqual({ map: ["positions"], plugin: [], older: [] });
+
+        await wait(1_000);
+        await post("/fdr/batch", extender, flight({ label_op_data: "B", lat: -34, lon: 150 }));
+        await wait(3_800);
+        expect(heard.plugin).toEqual(["fdr"]);
+        expect(heard.older).toEqual(["fdr", "fdr again"]);
+        expect(heard.map!.sort()).toEqual(["fdr", "positions", "positions"]);
+      } finally {
+        for (const remove of stop) remove();
+        await stopEventListener();
+      }
+    }, 20_000);
 
     it("keeps a route's times when a push leaves them out, unless the tracking controller states them", async () => {
       const ato = "2026-11-27T10:00:00Z", est = "2026-11-27T10:20:00Z";

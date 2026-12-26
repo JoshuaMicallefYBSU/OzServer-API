@@ -5,8 +5,9 @@ import { pool } from "./db.js";
 // (Traffic, routes/traffic.ts). Held in memory and added to api_traffic every minute
 // (migrations/026_api_traffic.sql).
 //
-// Bodies only, and as this process sends them: Caddy compresses an answer after it leaves here, for
-// a caller that asks it to, so less than this crosses the internet.
+// Bodies only, and as they pass between this process and Caddy. The plugins' flight updates and flight
+// list are compressed by then, for a plugin that does so; Caddy compresses other answers after they
+// leave here, for a caller that asks it to, so less than this crosses the internet.
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -42,8 +43,8 @@ const other = (label: string, description: string): EndpointInfo => ({ group: "o
 // added without an entry here, or an entry outlives its route.
 export const ENDPOINTS: Record<string, EndpointInfo> = {
   // The live map
-  "GET /api/v1/map/aircraft": map("Aircraft on the map", "Every flight OzServer knows about: its position, height, speed, flight plan and who is controlling it. Read again whenever a plugin reports flights."),
-  "GET /api/v1/map/routes": map("Flight routes", "The waypoints of every flight's route, for drawing its line on the map."),
+  "GET /api/v1/map/aircraft": map("Aircraft on the map", "Every flight OzServer knows about: its position, height, speed, flight plan and who is controlling it. Each open map reads it every 5 seconds while aircraft are moving."),
+  "GET /api/v1/map/routes": map("Flight routes", "The waypoints of every flight's route, for drawing its line on the map. Read every 30 seconds while routes are shown."),
   "GET /api/v1/map/ops": map("Who controls which sectors", "Every controller, the sectors they hold and the requests between them. Also read by this console."),
   "GET /api/v1/map/atis": map("ATIS on the map", "The current ATIS at each airport."),
   "GET /api/v1/map/controllers": map("Controllers on VATSIM", "Every controller connected to VATSIM in the regions covered, with or without the plugin. Also read by the homepage."),
@@ -55,9 +56,9 @@ export const ENDPOINTS: Record<string, EndpointInfo> = {
   [EVENTS_MAP]: map("Change signals to the map", "A connection each open map keeps, on which OzServer says something has changed. A hit is one map connecting."),
 
   // Server to plugin
-  "GET /api/v1/fdr/sync": toPlugin("All flights", "The list of every flight: who has it, its cleared level, label and position. Each plugin reads it every few seconds, so labels match between controllers."),
+  "GET /api/v1/fdr/sync": toPlugin("All flights", "The list of every flight: who has it, its cleared level, label and position. Each plugin reads it when one of those changes and at least every 15 seconds, so labels match between controllers."),
   "GET /api/v1/fdr/:callsign": toPlugin("One flight in full", "Everything held about one flight, read when a controller takes over its tag."),
-  "GET /api/v1/sectors/sync": toPlugin("Sector ownership", "Who holds each sector, and any requests waiting. Each plugin reads it every 3 seconds, which also shows OzServer the controller is still connected."),
+  "GET /api/v1/sectors/sync": toPlugin("Sector ownership", "Who holds each sector, and any requests waiting. Each plugin reads it every 3 seconds, which also shows OzServer the controller is still connected. When nothing has changed, the answer is empty."),
   "GET /api/v1/sectors/mine": toPlugin("The controller's own sectors", "The sectors the asking controller holds. Not used by the current plugin."),
   "GET /api/v1/sectors/controlled": toPlugin("Other controllers' sectors", "The sectors everybody else holds. Not used by the current plugin."),
   "GET /api/v1/sector-requests": toPlugin("Sector requests waiting", "Requests to or from the asking controller. Not used by the current plugin."),
@@ -69,6 +70,7 @@ export const ENDPOINTS: Record<string, EndpointInfo> = {
 
   // Plugin to server
   "POST /api/v1/fdr/batch": fromPlugin("Flight updates", "Positions, levels, labels and routes of the flights a controller is responsible for, sent together every 5 seconds."),
+  "POST /api/v1/fdr/departures": fromPlugin("Next controller for departures", "Which controller each departure should go to as it takes off, so every plugin sets the same one beforehand. Sent every 10 seconds."),
   "POST /api/v1/fdr": fromPlugin("Single flight update", "One flight's details. Not used by the current plugin, which sends them together."),
   "POST /api/v1/fdr/:callsign/cancel": fromPlugin("Cancel a flight", "A controller cancelled a flight plan, so its record is deleted."),
   "POST /api/v1/network/controllers": fromPlugin("Controllers in view", "The other controllers a plugin can see, so sectors worked without the plugin are known. Sent every 15 seconds."),
